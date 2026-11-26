@@ -8,7 +8,13 @@ from types import SimpleNamespace
 
 import pymupdf as pdf
 from pypdf import PdfWriter
-from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+from pypdf.generic import (
+    DecodedStreamObject,
+    DictionaryObject,
+    NameObject,
+    TextStringObject,
+)
+
 from utils.auto_outline import add_review_bookmarks
 from utils.layout_audit import PageInk, inspect_page
 from utils.layout_repair import check_output
@@ -81,6 +87,44 @@ def fixture(path, damaged=False, ambiguous=False):
 
 
 class LayoutAuditTests(unittest.TestCase):
+    def test_review_bookmarks_keep_original_named_goto_destinations(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder, "review.mono.pdf")
+            with PdfWriter() as writer:
+                writer.add_blank_page(250, 300)
+                writer.add_blank_page(250, 300)
+                writer.add_named_destination("chapter.two", 1)
+                for title in ("Action", "Destination"):
+                    outline = writer.add_outline_item(
+                        title=title, page_number=1
+                    ).get_object()
+                    target = TextStringObject("chapter.two")
+                    if title == "Action":
+                        outline["/A"][NameObject("/D")] = target
+                    else:
+                        del outline["/A"]
+                        outline[NameObject("/Dest")] = target
+                writer.write(path)
+            config = SimpleNamespace(
+                trans_first=False, enhance_compatibility=False, dual_mode="LR"
+            )
+            server = SimpleNamespace(get_filetype=lambda _: "mono")
+            with pdf.open(path) as doc:
+                previous = doc.get_toc(False)
+                self.assertTrue(
+                    all(row[3]["nameddest"] == "chapter.two" for row in previous)
+                )
+            add_review_bookmarks(
+                [path], {"mono": {1: ["正文单词截断"]}}, config, server
+            )
+            with pdf.open(path) as doc:
+                outlines = doc.get_toc(False)
+                self.assertEqual(outlines[-1][:3], [2, "原文第 1 页 · 正文单词截断", 1])
+                for old, new in zip(previous, outlines[:2], strict=True):
+                    self.assertEqual(old[:3], new[:3])
+                    for key in ("kind", "page", "nameddest", "to"):
+                        self.assertEqual(old[3][key], new[3][key])
+
     def test_overpaint_on_the_real_spread_cannot_pass_via_an_intact_inner_form(self):
         with TemporaryDirectory() as tmp:
             paper = Path(tmp, "paper.pdf")

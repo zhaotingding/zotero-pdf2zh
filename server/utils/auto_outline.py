@@ -453,9 +453,35 @@ def add_review_bookmarks(paths, reviews, config, server):
             staged = Path(folder) / path.name
             shutil.copyfile(path, staged)
             with pdf.open(staged) as result:
+                # MuPDF 读取本地命名目的地时返回 LINK_NAMED，set_toc 却将它写成
+                # PDF 阅读器命令。保留原来的 GoTo 动作或 Dest，章节仍跳向出版方的同一位置。
+                named = {}
+                for i, (_, _, _, dest) in enumerate(toc):
+                    if dest.get("kind") == pdf.LINK_NAMED and dest.get("nameddest"):
+                        for key in ("A", "Dest"):
+                            form, value = result.xref_get_key(dest["xref"], key)
+                            if form == "null":
+                                continue
+                            if form == "xref":
+                                value = result.xref_object(
+                                    int(value.split()[0]), compressed=True
+                                )
+                            elif form == "string":
+                                value = pdf.get_pdf_str(value)
+                            named[i] = key, value
+                            break
                 result.set_toc(updated, collapse=1)
+                refs = result.get_outline_xrefs()
+                for i, (key, value) in named.items():
+                    result.xref_set_key(refs[i], "Dest" if key == "A" else "A", "null")
+                    result.xref_set_key(refs[i], key, value)
                 result.saveIncr()
             with pdf.open(staged) as result:
-                if result.get_toc() != [r[:3] for r in updated]:
+                saved = result.get_toc(False)
+                if [r[:3] for r in saved] != [r[:3] for r in updated] or any(
+                    saved[i][3].get(key) != toc[i][3].get(key)
+                    for i in named
+                    for key in ("kind", "nameddest", "to")
+                ):
                     raise ValueError("待核对书签回读不一致")
             os.replace(staged, path)
