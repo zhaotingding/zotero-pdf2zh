@@ -23,6 +23,7 @@ from pypdf.generic import (
     NameObject,
     NumberObject,
 )
+
 from utils.inline_accents import restore_glyph_metrics
 from utils.inline_math import _cmap, apply_paint_edits
 
@@ -130,7 +131,7 @@ def _trace(page):
     return traces
 
 
-def _script_position(base, script, *, nested=False):
+def _script_position(base, script, *, nested=False, large=False):
     if base is None or script is None:
         return False
     last = base.glyphs[-1]
@@ -139,11 +140,47 @@ def _script_position(base, script, *, nested=False):
     return (
         0.38 <= script.size * script.yscale / em <= (1.02 if nested else 0.90)
         and -0.23 * em <= x - last[3][2] <= 0.35 * em
-        and 0.075 * em <= abs(y - last[2][1]) <= 0.85 * em
+        and 0.075 * em <= abs(y - last[2][1]) <= (1.30 if large else 0.85) * em
     )
 
 
-def _paints(page, ops, fonts, known_math):
+def _fraction_labels(paints, rules, faces):
+    # 分数的两行都要有数学符号，并且文字要完整落在横线宽度内。
+    # 在这个范围内，带括号的正体单词也是操作数，和横线一起移动。
+    rows = defaultdict(list)
+    for p in paints:
+        if p:
+            y = p.glyphs[0][2][1]
+            rows[int(y // 16)].append((p, p.box, y))
+    labels = set()
+    for rule in rules:
+        bar = rule.box
+        if not 2 < bar.width < 160:
+            continue
+        cy = (bar.y0 + bar.y1) / 2
+        sides = [[], []]
+        for row in range(int((cy - 16) // 16), int((cy + 22) // 16) + 1):
+            for p, box, y in rows.get(row, ()):
+                em = p.size * p.yscale
+                if box.x0 < bar.x0 - 0.6 or box.x1 > bar.x1 + 0.6:
+                    continue
+                if 0.15 < cy - y < 0.90 * em:
+                    sides[0].append(p)
+                elif 0.15 < y - cy < 1.50 * em:
+                    sides[1].append(p)
+        if all(
+            any(
+                is_math_text(faces[p.font], p.text)
+                or any(c in "()|=+−∣" for c in p.text)
+                for p in side
+            )
+            for side in sides
+        ):
+            labels.update(p.index for side in sides for p in side)
+    return labels
+
+
+def _paints(page, ops, fonts, known_math, rules):
     # Match simple-font bytes to the actual glyphs in paint order. A different count
     # (e.g. a nested Form reusing the face) disqualifies the face on this page.
     traces = _trace(page)
@@ -155,6 +192,7 @@ def _paints(page, ops, fonts, known_math):
     offsets = Counter()
     text_shows = []
     upright_labels = set()
+    text_operands = set()
     ctm = tm = pdf.Matrix(1, 1)
     font, size = None, 0
     params = {b"Tc": 0.0, b"Tw": 0.0, b"Tz": 100.0, b"Ts": 0.0, b"Tr": 0.0}
@@ -210,7 +248,13 @@ def _paints(page, ops, fonts, known_math):
                         and "\ufffd" not in value
                     )
                 label = not math and re.fullmatch(r"[^\W\d_][\w-]*", value)
-                if math or label or value.strip() in {"=", ":=", "≤", "≥", "+", "−"}:
+                possible_operand = bool(rules and not math and _WORD.search(value))
+                if (
+                    math
+                    or label
+                    or possible_operand
+                    or value.strip() in {"=", ":=", "≤", "≥", "+", "−"}
+                ):
                     face = fonts[font]
                     widths = face.get("/Widths")
                     if widths is not None:
@@ -226,6 +270,8 @@ def _paints(page, ops, fonts, known_math):
                         paint = Paint(i, font, size, mx.a, mx.d, data, chars, delta)
                         if label:
                             upright_labels.add(i)
+                        if possible_operand:
+                            text_operands.add(i)
             text_shows.append((family, paint))
         elif op in (b"Do", b"BI", b"INLINE IMAGE"):
             text_shows.append((None, None))
@@ -233,14 +279,25 @@ def _paints(page, ops, fonts, known_math):
         paint if offsets[face] == len(traces.get(face, ())) else None
         for face, paint in text_shows
     ]
-    # 用真实基线和字号识别正体上下标。单独出现的同样单词仍然交给正文翻译。
+    in_fraction = _fraction_labels(paints, rules, faces) if text_operands else set()
+    # 横线以外只接受基线、字号能证实的正体上下标。其余单词仍交给正文翻译。
     for i, paint in enumerate(paints):
-        if paint is None or paint.index not in upright_labels:
+        if paint is None or paint.index in in_fraction:
+            continue
+        if paint.index not in upright_labels:
+            if paint.index in text_operands:
+                paints[i] = None
             continue
         base = paints[i - 1] if i else None
         # TeX 在最小脚注字号下可用同一字号继续嵌套一层上标，再比较一次基线。
         nested = i >= 2 and _script_position(paints[i - 2], base)
-        if not _script_position(base, paint, nested=nested):
+        # 大型运算符的字形原点可能在常规基线上方，侧边下限会离原点超过一 em。
+        large = (
+            base is not None
+            and len(base.glyphs) == 1
+            and bool(_LARGE.match(faces[base.font]))
+        )
+        if not _script_position(base, paint, nested=nested, large=large):
             paints[i] = None
     return paints, faces
 
@@ -449,7 +506,7 @@ def _rewrite(writer, page, visual, originals):
     known_math = any(is_math_face(face[3]) for face in visual.get_fonts())
     if not (known_math or rules):
         return False
-    paints, faces = _paints(visual, ops, fonts, known_math)
+    paints, faces = _paints(visual, ops, fonts, known_math, rules)
     edits = {}
     for group, box in _groups(paints):
         first = group[0]

@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import pymupdf as pdf
+
 from utils.compound_math import _same_ink, prepare_compound_math, restore_dual_source
 from utils.inline_fractions import finalize_inline_fonts
 
@@ -25,6 +26,40 @@ def fraction_page(doc):
 
 
 class CompoundTests(unittest.TestCase):
+    def test_word_operands_on_both_sides_of_a_rule_remain_one_glyph(self):
+        with TemporaryDirectory() as directory:
+            source = Path(directory, "conditional.pdf")
+            with pdf.open() as doc:
+                page = doc.new_page(width=220, height=110)
+                font = pdf.Font("tiro")
+                page.insert_font(fontname="T", fontbuffer=font.buffer, set_simple=True)
+                upper, lower = "p(success|group)", "p(failure|group)"
+                width = font.text_length(upper, fontsize=8)
+                page.insert_text(
+                    (12, 50), "Compare the odds", fontname="T", fontsize=10
+                )
+                for baseline, text in ((46, upper), (54, lower)):
+                    left = 110 + (width - font.text_length(text, fontsize=8)) / 2
+                    page.insert_text((left, baseline), text, fontname="T", fontsize=8)
+                page.draw_line((110, 48), (110 + width, 48), width=0.45)
+                page.insert_text(
+                    (12, 69),
+                    "Keep these words in the paragraph.",
+                    fontname="T",
+                    fontsize=10,
+                )
+                doc.save(source)
+            with prepare_compound_math(str(source)) as (prepared, maps):
+                self.assertEqual(len(maps), 1)
+                with pdf.open(prepared) as doc:
+                    self.assertIn("Keep these words", doc[0].get_text())
+                    self.assertNotIn("success", doc[0].get_text())
+                restored = Path(directory, "restored.pdf")
+                shutil.copyfile(prepared, restored)
+                finalize_inline_fonts([str(restored)], maps)
+                with pdf.open(source) as original, pdf.open(restored) as doc:
+                    self.assertTrue(_same_ink(original[0], doc[0]))
+
     def test_upright_label_on_a_nested_script_moves_with_its_fraction(self):
         with TemporaryDirectory() as directory:
             path = Path(directory, "stacked.pdf")
