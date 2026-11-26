@@ -132,6 +132,45 @@ def resolve_environment_root(python_path: Path) -> Path:
     return parent.parent if parent.name == "bin" else parent
 
 
+def pdf2zh_next_prefix(command: list[str]) -> list[str]:
+    """The current CLI launcher or the interpreter and flags up to its -m module."""
+    for index, value in enumerate(command[:-1]):
+        if value == "-m" and command[index + 1] == "pdf2zh_next":
+            return command[: index + 2]
+    return command[:1]
+
+
+def python_for_invocation_prefix(prefix: list[str], env=None) -> Path | None:
+    """Use the Python environment actually selected for this engine process."""
+    if not prefix:
+        return None
+    location = shutil.which(prefix[0], path=env.get("PATH") if env else None)
+    executable = Path(location or prefix[0])
+    if not executable.is_file():
+        return None
+    if prefix[-2:] == ["-m", "pdf2zh_next"]:
+        return executable
+
+    # 跟随 pipx 的入口链接，优先取脚本 shebang 指定的解释器。
+    executable = executable.resolve()
+    if os.name != "nt":
+        with executable.open("rb") as script:
+            head = script.readline(512)
+        if head.startswith(b"#!"):
+            interpreter = Path(os.fsdecode(head[2:].strip()))
+            if (
+                interpreter.is_absolute()
+                and interpreter.name.startswith("python")
+                and interpreter.is_file()
+            ):
+                return interpreter
+    if executable.parent.name.lower() in ("bin", "scripts"):
+        candidate = resolve_environment_python(executable.parent.parent)
+        return candidate if candidate.is_file() else None
+    candidate = executable.with_name("python.exe" if os.name == "nt" else "python")
+    return candidate if candidate.is_file() else None
+
+
 def environment_path_entries(env_dir: Path, env_tool: str) -> list[Path]:
     """Return PATH entries needed to execute tools from a managed environment."""
     env_dir = Path(env_dir)

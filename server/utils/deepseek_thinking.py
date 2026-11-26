@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 import toml
+
+from utils.environment_lifecycle import pdf2zh_next_prefix, python_for_invocation_prefix
 
 THINKING_MODE_FIELD = "deepseek_thinking_mode"
 REASONING_EFFORT_FIELD = "deepseek_reasoning_effort"
@@ -145,40 +146,6 @@ def _remove_option(cmd: list[str], flag: str) -> list[str]:
     return result
 
 
-def _invocation_prefix(final_cmd: list[str]) -> list[str]:
-    """Return the exact executable prefix used for this pdf2zh_next process."""
-    for index, value in enumerate(final_cmd):
-        if value == "-m" and index + 1 < len(final_cmd) and final_cmd[index + 1] == "pdf2zh_next":
-            return final_cmd[: index + 2]
-    return final_cmd[:1]
-
-
-def _python_for_invocation_prefix(invocation_prefix: list[str]) -> Path | None:
-    """Resolve the Python interpreter behind a normal pdf2zh_next launcher."""
-    if (
-        len(invocation_prefix) >= 3
-        and invocation_prefix[1] == "-m"
-        and invocation_prefix[2] == "pdf2zh_next"
-    ):
-        candidate = Path(invocation_prefix[0])
-        return candidate if candidate.exists() else None
-
-    raw = invocation_prefix[0] if invocation_prefix else ""
-    resolved = shutil.which(raw) or raw
-    if not resolved:
-        return None
-    executable = Path(resolved)
-    if not executable.exists():
-        return None
-
-    names = ["python.exe"] if os.name == "nt" else ["python", "python3"]
-    for name in names:
-        candidate = executable.parent / name
-        if candidate.exists():
-            return candidate
-    return None
-
-
 def _runtime_supports_thinking(
     invocation_prefix: list[str],
     env: dict[str, str] | None = None,
@@ -193,7 +160,7 @@ def _runtime_supports_thinking(
     if cache_key in _RUNTIME_CAPABILITY_CACHE:
         return _RUNTIME_CAPABILITY_CACHE[cache_key]
 
-    python_path = _python_for_invocation_prefix(invocation_prefix)
+    python_path = python_for_invocation_prefix(invocation_prefix, env)
     if python_path is not None:
         # Normal uv/conda/system-Python installations can be inspected through
         # their distribution metadata without starting the heavyweight CLI.
@@ -287,8 +254,8 @@ def prepare_deepseek_runtime_command(
         if effort not in {"high", "max"}:
             raise ValueError("DeepSeek V4 reasoning effort 只能是 high 或 max。")
 
-    invocation_prefix = _invocation_prefix(final_cmd)
-    supported = _runtime_supports_thinking(invocation_prefix, env=final_env)
+    prefix = pdf2zh_next_prefix(final_cmd)
+    supported = _runtime_supports_thinking(prefix, env=final_env)
     policy = thinking_runtime_policy(mode, supported)
     if policy == "block":
         raise ValueError(_unsupported_runtime_message())

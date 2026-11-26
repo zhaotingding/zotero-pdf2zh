@@ -6,9 +6,14 @@ import subprocess
 import sys
 import threading
 from datetime import datetime
+from pathlib import Path
 
 from utils.deepseek_thinking import prepare_deepseek_runtime_command
-from utils.environment_lifecycle import managed_python_env
+from utils.environment_lifecycle import (
+    managed_python_env,
+    pdf2zh_next_prefix,
+    python_for_invocation_prefix,
+)
 from utils.task_manager import task_manager
 
 # Match lines like: "translate ... 10/100"
@@ -195,6 +200,14 @@ def execute_with_progress(cmd, task_id, args, env_manager, *, config=None):
     # flags. Validate the exact runtime that will be executed, then add those
     # flags before any translation/API request begins.
     final_cmd = prepare_deepseek_runtime_command(final_cmd, final_env)
+    prefix = pdf2zh_next_prefix(final_cmd)
+    if Path(prefix[-1]).stem.lower() == "pdf2zh_next":
+        # 从实际选中的引擎解释器进入 CLI，使分段修正也在 Windows spawn 子进程中生效。
+        python = python_for_invocation_prefix(prefix, final_env)
+        if python:
+            flags = prefix[1:-2] if prefix[-2:] == ["-m", "pdf2zh_next"] else []
+            runner = Path(__file__).with_name("text_layout.py")
+            final_cmd = [str(python), *flags, str(runner), *final_cmd[len(prefix):]]
 
     print(f"[execute_with_progress] {' '.join(final_cmd)}\n")
 

@@ -10,7 +10,9 @@ from itertools import pairwise
 import numpy as np
 import pymupdf as pdf
 from PIL import Image, ImageFilter
+
 from utils.compound_math import is_math_face, is_math_text, math_words_only
+from utils.text_layout import latin_words
 from utils.vector_figures import CAPTION, _lines
 
 
@@ -280,6 +282,10 @@ class PageInk:
         )
 
     @cached_property
+    def words(self):
+        return list(latin_words(self.page))
+
+    @cached_property
     def pixels(self):
         if self.render is not None:
             return self.render()
@@ -535,6 +541,20 @@ def _fraction_features(src, r):
         top = [g for g in top if cy - g.y < nearest + 0.48 * g.size]
     if not top or not bottom:
         return None
+    # 引文年份和脚注编号也可能一上一下。边缘只有脚注标记、脚注正文跨过
+    # 长横线的端点时，这条线属于段落分隔，不应要求它跟随数字移动。
+    if len(bottom) == 1 and all(g.char.isdigit() for g in top):
+        mark = bottom[0]
+        if (
+            (mark.char.isdigit() or mark.char in "*∗†‡")
+            and r.width > 8 * mark.size
+            and mark.x < r.x0 + 0.25 * r.width
+        ):
+            words = [b for b, _ in src.words if b.y0 < mark.y < b.y1 and b.x0 >= mark.x]
+            if any(b.x1 < r.x1 for b in words) and any(
+                b.x0 < r.x1 < b.x1 for b in words
+            ):
+                return None
     return top, bottom
 
 
@@ -687,8 +707,39 @@ def _placements(dst, r, top, bottom):
     return found
 
 
+def _split_words(src, dst):
+    if not any("\u3400" <= g.char <= "\u9fff" for g in dst.glyphs):
+        return
+    for box, word in src.words:
+        # 只报警原文留在原坐标的半个词，且丢掉的字母位置已被中文占用。
+        source = sorted(src.band(box, 0.15), key=lambda g: g.x)
+        if "".join(g.char for g in source) != word:
+            continue
+        kept = [dst.near(g, g.x, g.y, 1, 0.25) for g in source]
+        if (
+            sum(kept) < 2
+            or len(set(kept)) == 1
+            or sum(a != b for a, b in pairwise(kept)) != 1
+        ):
+            continue
+        em = source[0].size
+        nearby = [g for g in dst.band(box, em) if "\u3400" <= g.char <= "\u9fff"]
+        if any(
+            abs(c.y - g.y) < 0.35 * em and c.x < (g.x + g.right) / 2 < c.right
+            for g, present in zip(source, kept)
+            if not present
+            for c in nearby
+        ):
+            yield Issue(
+                "正文单词截断",
+                box,
+                repairable=False,
+                detail="原文字母残留在原坐标，词内出现了中文",
+            )
+
+
 def inspect_page(src, dst):
-    issues = []
+    issues = list(_split_words(src, dst))
     claimed = set()
     regions = fixed_regions(src)
     for m in regions:
