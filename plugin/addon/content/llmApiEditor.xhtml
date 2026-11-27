@@ -248,7 +248,7 @@ href="chrome://zotero/skin/zotero.css" type="text/css"?>
                 <div class="input-group">
                     <input
                         id="apiKey"
-                        type="text"
+                        type="password"
                         class="input-group-left"
                         placeholder="sk-..."
                         autocomplete="off"
@@ -1474,6 +1474,7 @@ href="chrome://zotero/skin/zotero.css" type="text/css"?>
                 }
             }
 
+            const keyHistoryValues = new WeakMap();
             // 通用下拉框更新函数
             function updateSelectOptions(
                 selectId,
@@ -1494,10 +1495,16 @@ href="chrome://zotero/skin/zotero.css" type="text/css"?>
                 const uniqueList = [...new Set(optionsList)];
 
                 let matched = false;
-                uniqueList.forEach((item) => {
+                uniqueList.forEach((item, index) => {
                     const option = document.createElement("option");
-                    option.value = item;
-                    option.text = item;
+                    if (selectId === "apiKeySelect") {
+                        option.value = String(index + 1);
+                        option.text = "••••" + (item.length > 8 ? item.slice(-4) : "");
+                        keyHistoryValues.set(option, item);
+                    } else {
+                        option.value = item;
+                        option.text = item;
+                    }
                     if (currentValue && item === currentValue) {
                         option.selected = true;
                         matched = true;
@@ -1750,7 +1757,9 @@ href="chrome://zotero/skin/zotero.css" type="text/css"?>
 
                     select.addEventListener("change", (e) => {
                         if (e.target.value) {
-                            input.value = e.target.value;
+                            input.value = type === "apiKey"
+                                ? keyHistoryValues.get(select.selectedOptions[0])
+                                : e.target.value;
                             const event = document.createEvent("HTMLEvents");
                             event.initEvent("input", true, true);
                             input.dispatchEvent(event);

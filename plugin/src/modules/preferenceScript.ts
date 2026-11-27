@@ -6,6 +6,7 @@ import {
     llmApiManager,
     LLMApiData,
     emptyLLMApi,
+    displayApiKey,
     formatExtraDataForDisplay,
 } from "./llmApiManager";
 import axios from "axios";
@@ -636,7 +637,7 @@ function getRowData(index: number) {
         service: llmApi.service || "",
         model: llmApi.model || "",
         apiUrl: llmApi.apiUrl || "",
-        apiKey: llmApi.apiKey || "",
+        apiKey: displayApiKey(llmApi.apiKey),
         extraData: formatExtraDataForDisplay(llmApi.extraData),
         activate: llmApi.activate ? "✅" : "",
     };
