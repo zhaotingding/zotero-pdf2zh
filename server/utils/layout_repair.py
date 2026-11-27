@@ -10,7 +10,8 @@ import numpy as np
 import pymupdf as pdf
 from PIL import Image, ImageFilter
 from pypdf.errors import PdfReadError
-from pypdf.generic import ArrayObject, ContentStream, DecodedStreamObject
+from pypdf.generic import ArrayObject, ContentStream, DecodedStreamObject, FloatObject
+
 from utils.compound_math import _rules
 from utils.layout_audit import (
     RULE_KINDS,
@@ -42,7 +43,8 @@ def _patch(page, original, index, ink, issues):
     # Chinese on adjacent lines when CJK font boxes extend past the visible ink.
     panels = []
     for box in sorted(
-        (v.box for v in issues if v.kind not in RULE_KINDS), key=lambda b: (b.y0, b.x0)
+        (v.box for v in issues if v.kind not in RULE_KINDS and v.shifts is None),
+        key=lambda b: (b.y0, b.x0),
     ):
         if (
             panels
@@ -63,6 +65,18 @@ def _patch(page, original, index, ink, issues):
         for ref, _, kind, base, name, *_ in page.get_fonts()
     }
     points = {(face, round(x, 1), round(y, 1)) for _, x, y, face in protected}
+    numeric_origins = {
+        (round(g.x, 2), round(g.y, 2))
+        for issue in issues
+        if issue.kind == "数值与脚标"
+        for g in ink.band(issue.box)
+    }
+    shifts = {
+        origin: dx
+        for issue in issues
+        if issue.shifts
+        for origin, dx in issue.shifts.items()
+    }
     content = _pdf_stream(page.read_contents())
     ops = content.operations
     rules = _rules(page, ops) if any(v.erase_rule for v in issues) else ()
@@ -88,7 +102,8 @@ def _patch(page, original, index, ink, issues):
     stack = []
     face = None
     line = None
-    for i, (args, op) in enumerate(ops) if panels else ():
+    tm_index = None
+    for i, (args, op) in enumerate(ops) if panels or shifts else ():
         if op == b"q":
             stack.append((matrix, face))
         elif op == b"Q" and stack:
@@ -99,18 +114,38 @@ def _patch(page, original, index, ink, issues):
             face = font_names.get(str(args[0]).lstrip("/"))
         elif op == b"BT":
             line = pdf.Matrix(1, 1)
+            tm_index = None
         elif op == b"Tm":
             line = pdf.Matrix(*map(float, args))
+            tm_index = i
         elif op in (b"Td", b"TD") and line is not None:
             line = pdf.Matrix(1, 0, 0, 1, *map(float, args)) * line
+            tm_index = None
         elif op in (b"T*", b"'", b'"', b"ET"):
             line = None
         elif op in (b"TJ", b"Tj") and line is not None:
             origin = pdf.Point(0, 0) * line * matrix * page.transformation_matrix
+            point = round(origin.x, 2), round(origin.y, 2)
+            if (
+                tm_index is not None
+                and point in shifts
+                and i + 1 < len(ops)
+                and ops[i + 1][1] == b"ET"
+            ):
+                target = pdf.Point(origin.x + shifts[point], origin.y) * ~(
+                    matrix * page.transformation_matrix
+                )
+                operands = list(ops[tm_index][0])
+                operands[4:] = [FloatObject(target.x), FloatObject(target.y)]
+                ops[tm_index] = (operands, b"Tm")
+                changed = True
             # Native output emits independent positioned text shows. Never alter
             # the advance when the following glyph relies on the current cursor.
             if (
-                (face, round(origin.x, 1), round(origin.y, 1)) in points
+                (
+                    (face, round(origin.x, 1), round(origin.y, 1)) in points
+                    or point in numeric_origins
+                )
                 and i + 1 < len(ops)
                 and ops[i + 1][1] in (b"ET", b"Tm", b"Td", b"TD")
             ):
@@ -230,7 +265,7 @@ def _commit_page(doc, slot, page):
         doc.xref_set_key(owner, "Resources", f"{resources} 0 R")
 
 
-def _same_surroundings(before, after, areas):
+def _same_surroundings(before, after, areas, shifts):
     a, b = before.pixels, after.pixels
     lost = (a < 105) & (
         np.asarray(Image.fromarray(b).filter(ImageFilter.MinFilter(3))) > 200
@@ -246,14 +281,18 @@ def _same_surroundings(before, after, areas):
         difference[max(y, 0) : y1, max(x, 0) : x1] = False
 
     # Preserve even neighbouring characters whose font boxes touched a repair.
-    def cjk(ink):
-        return [
-            (g.char, round(g.x, 1), round(g.y, 1))
+    def cjk(ink, moves):
+        return sorted(
+            (
+                g.char,
+                round(g.x + moves.get((round(g.x, 2), round(g.y, 2)), 0), 1),
+                round(g.y, 1),
+            )
             for g in ink.glyphs
             if "\u3400" <= g.char <= "\u9fff"
-        ]
+        )
 
-    return difference.sum() <= 2 and cjk(before) == cjk(after)
+    return difference.sum() <= 2 and cjk(before, shifts) == cjk(after, {})
 
 
 def _run_page(doc, original, index, src, slot, repair):
@@ -331,12 +370,22 @@ def _run_page(doc, original, index, src, slot, repair):
 
         old_keys = {key(v) for v in issues}
         new_keys = {key(v) for v in remaining}
+        # 同一个文本绘制指令可能含好几个表头。只能移动其中一部分时整页回滚，
+        # 避免因数值已修好而把半行移动的表头一起保存。
+        if any(v.shifts and key(v) in new_keys for v in selected):
+            return issues, 0, issues
         areas = (
             [v.box for v in selected]
             + [v.destination for v in selected if v.destination is not None]
             + [r for r, _, _, _ in removed]
         )
-        if new_keys - old_keys or not _same_surroundings(before, after, areas):
+        shifts = {
+            k: dx
+            for issue in selected
+            if issue.shifts
+            for k, dx in issue.shifts.items()
+        }
+        if new_keys - old_keys or not _same_surroundings(before, after, areas, shifts):
             return issues, 0, issues
         unresolved = new_keys | {key(v) for v in pending}
         fixed = len(old_keys - unresolved)

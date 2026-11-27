@@ -17,6 +17,7 @@ from utils.compound_math import (
     is_math_text,
     math_words_only,
 )
+from utils.table_layout import header_offsets, rules_match, table_features
 from utils.text_layout import latin_words
 from utils.vector_figures import CAPTION, _lines
 
@@ -37,6 +38,7 @@ class Mark:
     area: pdf.Rect
     kind: str
     color: tuple = ()
+    text: str = ""
 
 
 @dataclass
@@ -47,6 +49,7 @@ class Issue:
     erase_rule: bool = False
     repairable: bool = True
     detail: str = ""
+    shifts: dict | None = None
 
 
 def _horizontal(draw):
@@ -299,6 +302,10 @@ class PageInk:
         )
 
     @cached_property
+    def table_features(self):
+        return table_features(self)
+
+    @cached_property
     def words(self):
         return list(latin_words(self.page))
 
@@ -450,8 +457,18 @@ def _grid_cells(ink):
                     yield Mark(cell, "表格数学单元格")
 
 
+def _score_text(ink, box):
+    return "".join(
+        g.char
+        for g in sorted(ink.band(box), key=lambda g: g.x)
+        if g.char > " " and g.char != "\ufffd" and not g.char.isspace()
+    )
+
+
 def fixed_regions(ink):
     found = {tuple(m.area): m for m in _grid_cells(ink)}
+    for box in ink.table_features[1]:
+        found[tuple(box)] = Mark(box, "数值与脚标", text=_score_text(ink, box))
     for d in ink.draws:
         if not _colored(d):
             continue
@@ -469,6 +486,17 @@ def _region_problem(src, dst, mark):
     box = mark.area + (0.55, 0.45, -0.55, -0.45)
     if box.is_empty:
         return False
+    if mark.kind == "数值与脚标":
+
+        def digits(ink):
+            return sorted(
+                (g.char, round(g.x, 1), round(g.y, 1), round(g.size, 1))
+                for g in ink.band(mark.area)
+                if g.char.isalnum()
+            )
+
+        if digits(src) != digits(dst):
+            return True
     # Both crops start at exactly the same device pixel, also at fractional PDF coordinates.
     x, y, x1, y1 = (box * pdf.Matrix(src.zoom, src.zoom)).irect
     a, b = src.pixels[y:y1, x:x1], dst.pixels[y:y1, x:x1]
@@ -528,6 +556,11 @@ def registered(dst, mark):
             and max(abs(u - v) for u, v in zip(d["rect"], box)) < 0.75
             and max(abs(u - v) for u, v in zip(mark.color, d["fill"])) < 0.03
             for d in dst.draws
+        )
+    if mark.kind == "数值与脚标":
+        return (
+            rules_match(dst, box, (box.y0 - 0.6, box.y1 + 0.6))
+            and _score_text(dst, box) == mark.text
         )
     return all(
         any(
@@ -814,6 +847,18 @@ def _blank_issues(src, dst, blanks):
 
 def inspect_page(src, dst):
     issues = list(_split_words(src, dst))
+    for table in src.table_features[0]:
+        offsets = header_offsets(table, dst)
+        if offsets is None or offsets:
+            issues.append(
+                Issue(
+                    "表头列对齐",
+                    table.header,
+                    repairable=offsets is not None,
+                    shifts=offsets,
+                    detail="" if offsets else "无法确认各列的对应关系",
+                )
+            )
     claimed = set()
     blanks = inline_blanks(src.page, src.outer_bars)
     issues.extend(_blank_issues(src, dst, blanks))
