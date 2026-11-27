@@ -11,7 +11,12 @@ import numpy as np
 import pymupdf as pdf
 from PIL import Image, ImageFilter
 
-from utils.compound_math import is_math_face, is_math_text, math_words_only
+from utils.compound_math import (
+    inline_blanks,
+    is_math_face,
+    is_math_text,
+    math_words_only,
+)
 from utils.text_layout import latin_words
 from utils.vector_figures import CAPTION, _lines
 
@@ -97,6 +102,7 @@ class PageInk:
         self.glyphs = []
         self.outer_bars = [r for d in self.draws if (r := _horizontal(d)) is not None]
         self.bars = list(self.outer_bars)
+        self.blank_bars = []
         self.by_key = defaultdict(list)
         self.bins = defaultdict(list)
         self.rows = defaultdict(list)
@@ -206,7 +212,7 @@ class PageInk:
         bounds = doc.xref_get_key(ref, "FontBBox")[1].strip("[]").split()
         return (
             (unit, glyphs, bars, tuple(map(float, bounds)))
-            if unit and glyphs and len(bounds) == 4
+            if unit and (glyphs or bars) and len(bounds) == 4
             else None
         )
 
@@ -222,10 +228,11 @@ class PageInk:
             return False
         unit, glyphs, bars, bounds = program
         chars = span["chars"]
-        if len(chars) % len(glyphs):
+        stride = len(glyphs) or 1
+        if len(chars) % stride:
             return False
         scale = span["size"] * unit
-        for start in range(0, len(chars), len(glyphs)):
+        for start in range(0, len(chars), stride):
             char = chars[start]
             x, y = char[2]
             # The single character's nominal bbox omits protruding scripts. Use
@@ -256,6 +263,16 @@ class PageInk:
                         y + b.y1 * scale,
                     )
                 )
+                if not glyphs:
+                    kind, value = self.page.parent.xref_get_key(
+                        ref, "PDF2zhBlankSource"
+                    )
+                    if kind == "array":
+                        origin = tuple(map(float, value.strip("[]").split()))
+                        if len(origin) == 4:
+                            self.blank_bars.append(
+                                (origin, self.bars[-1], y, span["size"])
+                            )
         return True
 
     def band(self, box, padding=0):
@@ -738,14 +755,76 @@ def _split_words(src, dst):
             )
 
 
+def _blank_issues(src, dst, blanks):
+    if not blanks:
+        return
+    raw = {i: dst.outer_bars[i] for i in inline_blanks(dst.page, dst.outer_bars)}
+    for index, (_, source_em) in blanks.items():
+        bar = src.outer_bars[index]
+        # 新字形带有原线的坐标。查实际落点及占用宽度，同时检查旧坐标是否还画着多余的线。
+        placements = [
+            (r, base, em)
+            for origin, r, base, em in dst.blank_bars
+            if max(abs(a - b) for a, b in zip(origin, bar)) < 0.08
+        ]
+        residual = any(
+            i not in raw
+            and max(abs(a - b) for a, b in zip(r, bar)) < 0.3
+            and dst.has_bar(r)
+            for i, r in enumerate(dst.outer_bars)
+        )
+        correct = False
+        if len(placements) == 1:
+            target, baseline, em = placements[0]
+            intersects = any(
+                g.char != "\ufffd"
+                and abs(g.y - baseline) < 0.65 * em
+                and g.x < target.x1 - 0.1 * em
+                and g.right > target.x0 + 0.1 * em
+                for g in dst.band(target, em)
+            )
+            correct = (
+                not intersects
+                and abs(target.width - bar.width * em / source_em) < 0.5
+                and dst.has_bar(target)
+            )
+        elif not placements:
+            # 原稿直接保留下来的线也可通过，但每个位置必须唯一且确实仍跨在空隙中。
+            candidates = [
+                i
+                for i, r in raw.items()
+                if abs(r.width - bar.width) < 0.5
+                and abs(r.y0 - bar.y0) < 65
+                and dst.has_bar(r)
+            ]
+            exact = [
+                i
+                for i in candidates
+                if max(abs(a - b) for a, b in zip(raw[i], bar)) < 0.3
+            ]
+            matches = exact or candidates
+            if len(matches) == 1:
+                del raw[matches[0]]
+                correct = True
+        if residual or not correct:
+            yield Issue(
+                "填空横线", bar, repairable=False, detail="填空线没有独占对应的译文空位"
+            )
+
+
 def inspect_page(src, dst):
     issues = list(_split_words(src, dst))
     claimed = set()
+    blanks = inline_blanks(src.page, src.outer_bars)
+    issues.extend(_blank_issues(src, dst, blanks))
+    blank_boxes = {tuple(src.outer_bars[i]) for i in blanks}
     regions = fixed_regions(src)
     for m in regions:
         if _region_problem(src, dst, m):
             issues.append(Issue(m.kind, m.area, repairable=registered(dst, m)))
     for r in src.bars:
+        if tuple(r) in blank_boxes:
+            continue
         if any(m.area.contains(r) for m in regions):
             continue
         if _unchanged_patch(src, dst, r):

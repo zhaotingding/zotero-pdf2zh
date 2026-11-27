@@ -109,6 +109,7 @@ class Paint:
 class Rule:
     operations: tuple
     box: pdf.Rect
+    ctm: pdf.Matrix
 
     @property
     def index(self):
@@ -356,9 +357,50 @@ def _rules(page, ops):
             rect = rect * page.transformation_matrix
             ink = drawings.get(tuple(round(v, 2) for v in rect))
             if ink is not None:
-                rules.append(Rule((*[item[0] for item in path], i), ink))
+                rules.append(Rule((*[item[0] for item in path], i), ink, ctm))
             path.clear()
     return rules
+
+
+def inline_blanks(page, bars):
+    """Find a rule spanning empty space between two characters on the same baseline."""
+    if not bars:
+        return {}
+    rows = defaultdict(list)
+    for span in page.get_texttrace():
+        if span["type"] not in (0, 1) or span["opacity"] <= 0 or span["dir"] != (1, 0):
+            continue
+        for code, _, (x, y), box in span["chars"]:
+            if not 0 <= code <= 0x10FFFF or chr(code).isspace():
+                continue
+            rows[int(y // 12)].append((x, box[2], y, span["size"]))
+    found = {}
+    for i, bar in enumerate(bars):
+        cy = (bar.y0 + bar.y1) / 2
+        near = [
+            g
+            for row in range(int(cy // 12) - 1, int(cy // 12) + 2)
+            for g in rows.get(row, ())
+        ]
+        for x, _, y, em in near:
+            if not (
+                1.2 * em <= bar.width <= 12 * em
+                and 0.03 * em < cy - y < 0.38 * em
+                and -0.08 * em <= x - bar.x1 <= 0.65 * em
+            ):
+                continue
+            line = [g for g in near if abs(g[2] - y) <= 0.18 * em]
+            if any(
+                -0.08 * em <= bar.x0 - right <= 0.75 * em for _, right, _, _ in line
+            ) and not any(
+                a < bar.x1 - 0.1 * em
+                and b > bar.x0 + 0.1 * em
+                and y - 0.85 * em < baseline < y + 0.55 * em
+                for a, b, baseline, _ in near
+            ):
+                found[i] = y, em
+                break
+    return found
 
 
 def _groups(paints):
@@ -451,7 +493,7 @@ def _compound_font(writer, fonts, paints, rules, box, baseline, em, originals):
         "Q",
     ]
     glyph = _stream(writer, "\n".join(proxy).encode("ascii"))
-    logical = "".join(p.text for p in paints)
+    logical = "".join(p.text for p in paints) or "_"
     fingerprint = hashlib.sha256(logical.encode()).hexdigest()[:20]
     original = _cmap({b"\x01": logical}, "CompoundUnicode" + fingerprint)
     marked = _cmap({b"\x01": "\ue000"}, "PDF2zhInlineCompound" + fingerprint)
@@ -508,6 +550,33 @@ def _rewrite(writer, page, visual, originals):
         return False
     paints, faces = _paints(visual, ops, fonts, known_math, rules)
     edits = {}
+    # 用有真实宽度的字形替代画在绝对坐标上的填空线。译文换行时整条线随段落移动。
+    for i, (baseline, em) in inline_blanks(visual, [r.box for r in rules]).items():
+        rule = rules[i]
+        alias, _ = _compound_font(
+            writer, fonts, [], [rule], rule.box, baseline, em, originals
+        )
+        fonts[alias][_N("/PDF2zhBlankSource")] = _numbers(rule.box)
+        origin = pdf.Point(rule.box.x0, baseline) * ~visual.transformation_matrix
+        matrix = pdf.Matrix(1, 0, 0, 1, origin.x, origin.y) * ~rule.ctm
+        for index in rule.operations:
+            edits[index] = (1, [])
+        edits[rule.operations[-1]] = (
+            1,
+            [
+                ([], b"q"),
+                ([NumberObject(0)], b"g"),
+                ([], b"BT"),
+                ([alias, FloatObject(em)], b"Tf"),
+                (_numbers(matrix), b"Tm"),
+                ([NumberObject(0)], b"Ts"),
+                ([NumberObject(100)], b"Tz"),
+                ([NumberObject(0)], b"Tr"),
+                ([ByteStringObject(b"\x01")], b"Tj"),
+                ([], b"ET"),
+                ([], b"Q"),
+            ],
+        )
     for group, box in _groups(paints):
         first = group[0]
         em = max(p.size * p.yscale for p in group)

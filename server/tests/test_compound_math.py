@@ -10,6 +10,7 @@ import pymupdf as pdf
 
 from utils.compound_math import _same_ink, prepare_compound_math, restore_dual_source
 from utils.inline_fractions import finalize_inline_fonts
+from utils.layout_audit import PageInk, inspect_page
 
 
 def fraction_page(doc):
@@ -26,6 +27,48 @@ def fraction_page(doc):
 
 
 class CompoundTests(unittest.TestCase):
+    def test_blank_is_a_movable_character_but_an_underline_on_text_is_not(self):
+        with TemporaryDirectory() as folder:
+            source = Path(folder, "prompt.pdf")
+            with pdf.open() as doc:
+                page = doc.new_page(width=260, height=120)
+                page.insert_text((20, 51), "Choose,", fontsize=10)
+                start = 20 + pdf.get_text_length("Choose,", fontsize=10) + 2
+                page.draw_line((start, 52.3), (start + 26, 52.3), width=0.45)
+                page.insert_text((start + 26, 51), ". Next example.", fontsize=10)
+                page.insert_text((20, 80), "Underlined", fontsize=10)
+                page.draw_line((20, 81.4), (65, 81.4), width=0.45)
+                doc.save(source)
+            with prepare_compound_math(str(source)) as (prepared, maps):
+                self.assertEqual(len(maps), 1)
+                out = Path(folder, "output.pdf")
+                shutil.copyfile(prepared, out)
+                finalize_inline_fonts([str(out)], maps)
+                with pdf.open(source) as orig, pdf.open(out) as restored:
+                    self.assertTrue(_same_ink(orig[0], restored[0]))
+                    self.assertIn("_", restored[0].get_text())
+                    with pdf.open() as translated:
+                        page = translated.new_page(width=260, height=160)
+                        page.show_pdf_page(pdf.Rect(0, 25, 260, 145), restored, 0)
+                        self.assertNotIn(
+                            "填空横线",
+                            [
+                                v.kind
+                                for v in inspect_page(PageInk(orig[0]), PageInk(page))
+                            ],
+                        )
+                        page.insert_text(
+                            (start, 51), "额外文字", fontname="china-s", fontsize=10
+                        )
+                        page.draw_line((start, 52.3), (start + 26, 52.3), width=0.45)
+                        self.assertIn(
+                            "填空横线",
+                            [
+                                v.kind
+                                for v in inspect_page(PageInk(orig[0]), PageInk(page))
+                            ],
+                        )
+
     def test_word_operands_on_both_sides_of_a_rule_remain_one_glyph(self):
         with TemporaryDirectory() as directory:
             source = Path(directory, "conditional.pdf")
