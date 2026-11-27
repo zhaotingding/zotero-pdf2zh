@@ -62,3 +62,4 @@ pref-llmapi-totop     = Pin
 pref-check-connection = Check Connection
 pref-local-server = Local service location
 pref-select-local-server = Choose local service…
+pref-server-startup-note = On Windows, Translate PDF starts the local service on port 8890 when needed. You can choose its installation above on first use. Start a remote service on its host.

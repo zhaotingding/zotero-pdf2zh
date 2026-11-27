@@ -6,6 +6,7 @@ pref-config-basic    = PDF2zh翻译配置
 pref-serverip        = Python服务器IP地址
 pref-local-server = 本地服务位置
 pref-select-local-server = 选择本地服务…
+pref-server-startup-note = Windows 本机 8890 服务会在点「翻译 PDF」时自动启动。首次使用可以在上方选择服务位置。远程服务需在对应主机上启动。
 pref-engine          = 翻译引擎
 pref-service         = 翻译服务
 pref-threadNum       = 翻译线程数
