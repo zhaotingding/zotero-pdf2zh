@@ -47,9 +47,17 @@
 >
 > 
 >
-> 📦 **下载最新版本：** [Zotero 插件 XPI](https://github.com/guaguastandup/zotero-pdf2zh/releases/latest/download/zotero-pdf-2-zh.xpi) · [Server](https://github.com/guaguastandup/zotero-pdf2zh/releases/latest/download/server.zip) · [完整文档](https://zotero-pdf2zh.github.io/)
+> **本开发分支的 Windows 安装步骤**见下方「在 Windows 使用本分支的插件和本地服务」。
+>
+> 📦 **原作者发布的版本：** [Zotero 插件 XPI](https://github.com/guaguastandup/zotero-pdf2zh/releases/latest/download/zotero-pdf-2-zh.xpi) · [Server](https://github.com/guaguastandup/zotero-pdf2zh/releases/latest/download/server.zip) · [完整文档](https://zotero-pdf2zh.github.io/)
 
 </div>
+
+### 在 Windows 使用本分支的插件和本地服务
+
+从本分支源码安装时，在 `plugin/` 中用 Node.js 22.8 或更高版本运行 `npm ci` 和 `npm run build`，在 Zotero 插件管理器中安装生成的 `plugin/build/zotero-pdf-2-zh.xpi`。后端使用同一份源码中的 `server/` 和安装后端依赖的 Python 环境。
+
+按下文首次启动本地 `server.py` 后，服务会登记实际解释器、源码和数据目录。之后点击 Zotero 的「PDF2zh → 翻译 PDF」即可启动或复用服务。也可在「设置 → PDF2zh → 选择本地服务」中依次选择 `server.py` 和对应的 `python.exe`。移动安装目录后，可在同一处重新选择。桌面快捷方式可自行删除。
 
 ## 📖 目录
 

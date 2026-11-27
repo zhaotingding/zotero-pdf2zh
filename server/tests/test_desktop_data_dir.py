@@ -9,6 +9,58 @@ from unittest.mock import Mock, patch
 
 
 class DesktopDataDirectoryTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows local service registration")
+    def test_custom_installation_replays_registered_options_without_a_shortcut(self):
+        import sys
+
+        from utils import local_service
+
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            service = folder / "研究 checkout" / "server" / "server.py"
+            service.parent.mkdir(parents=True)
+            service.touch()
+            data = folder / "个人 数据"
+            data.mkdir()
+            args = ["--env_tool=conda", "--enable_venv=True", "--check_update=False"]
+            with (
+                patch.dict(os.environ, LOCALAPPDATA=str(folder)),
+                patch.object(local_service, "SERVER", service),
+                patch.object(local_service, "port_in_use", return_value=False),
+                patch.object(sys, "argv", ["local_service.py", "start"]),
+                patch("subprocess.Popen") as spawn,
+            ):
+                local_service.remember_service(
+                    service, data, args, folder, desktop=True
+                )
+                local_service.main()
+                command = spawn.call_args.args[0]
+                self.assertEqual(
+                    command, [str(Path(sys.executable).resolve()), str(service), *args]
+                )
+                self.assertEqual(Path(spawn.call_args.kwargs["cwd"]), folder)
+                self.assertEqual(
+                    spawn.call_args.kwargs["env"]["ZOTERO_PDF2ZH_DATA_DIR"], str(data)
+                )
+                self.assertEqual(
+                    spawn.call_args.kwargs["env"]["ZOTERO_PDF2ZH_DESKTOP"], "1"
+                )
+                with patch.object(sys, "argv", ["local_service.py", "register"]):
+                    local_service.main()
+                saved = json.loads(
+                    local_service.registration_file().read_text(encoding="utf-8")
+                )
+                self.assertEqual(saved["dataDir"], str(data))
+                self.assertEqual(saved["arguments"], args)
+                with (
+                    patch.object(
+                        local_service, "SERVER", folder / "moved" / "server.py"
+                    ),
+                    self.assertRaises(ValueError),
+                ):
+                    local_service.main()
+                spawn.assert_called_once()
+
     @unittest.skipUnless(os.name == "nt", "Windows desktop launcher")
     def test_launcher_creates_one_visible_service_console_only_on_cold_start(self):
         import subprocess
@@ -17,7 +69,7 @@ class DesktopDataDirectoryTest(unittest.TestCase):
         entry = Path(__file__).resolve().parents[2] / "start_service.py"
         main = runpy.run_path(str(entry))["main"]
         with (
-            patch.dict(main.__globals__, {"Tk": Mock()}),
+            patch("tkinter.Tk", Mock()),
             patch.dict(os.environ, clear=True, PATH="fixture-path"),
             patch("socket.socket") as probe,
             patch("subprocess.check_output", return_value="test-revision"),
@@ -38,7 +90,9 @@ class DesktopDataDirectoryTest(unittest.TestCase):
             )
             self.assertEqual(options["startupinfo"].wShowWindow, 1)
             self.assertEqual(options["env"]["ZOTERO_PDF2ZH_DESKTOP"], "1")
-            self.assertFalse(any(key.startswith("PDF2ZH_OPENAI_") for key in options["env"]))
+            self.assertFalse(
+                any(key.startswith("PDF2ZH_OPENAI_") for key in options["env"])
+            )
             check.return_value = 0
             main()
             launch.assert_called_once()

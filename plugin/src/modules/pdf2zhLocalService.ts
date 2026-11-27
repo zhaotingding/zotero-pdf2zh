@@ -2,6 +2,9 @@ type Message = (
     key:
         | "local-service-wrong"
         | "local-service-missing"
+        | "local-service-select-server"
+        | "local-service-select-python"
+        | "local-service-invalid"
         | "local-service-timeout",
 ) => string;
 
@@ -43,15 +46,93 @@ async function ready(base: string, message: Message): Promise<boolean> {
     return true;
 }
 
+type Entry = { python: string; server: string };
+
+function helper(server: string) {
+    return PathUtils.join(
+        PathUtils.parent(server)!,
+        "utils",
+        "local_service.py",
+    );
+}
+
+async function validEntry(entry: Partial<Entry> | null): Promise<boolean> {
+    return (
+        !!entry &&
+        typeof entry.python === "string" &&
+        typeof entry.server === "string" &&
+        /^(?:[a-z]:[\\/]|\\\\)/i.test(entry.python) &&
+        /^(?:[a-z]:[\\/]|\\\\)/i.test(entry.server) &&
+        /[\\/]python\.exe$/i.test(entry.python) &&
+        /[\\/]server\.py$/i.test(entry.server) &&
+        (await IOUtils.exists(entry.python)) &&
+        (await IOUtils.exists(entry.server)) &&
+        (await IOUtils.exists(helper(entry.server)))
+    );
+}
+
+export async function registeredLocalService(): Promise<Entry | undefined> {
+    const local = Services.dirsvc.get(
+        "LocalAppData",
+        Components.interfaces.nsIFile,
+    );
+    const file = PathUtils.join(
+        local.path,
+        "Zotero",
+        "PDF2zh",
+        "local-service.json",
+    );
+    if (!(await IOUtils.exists(file))) return;
+    let entry: Entry;
+    try {
+        entry = (await IOUtils.readJSON(file)) as Entry;
+    } catch (error) {
+        if (!["SyntaxError", "DataError"].includes((error as Error).name))
+            throw error;
+        return;
+    }
+    if (await validEntry(entry)) return entry;
+}
+
+export async function chooseLocalService(
+    message: Message,
+): Promise<Entry | undefined> {
+    const pick = (title: string, pattern: string) =>
+        new ztoolkit.FilePicker(title, "open", [[pattern, pattern]]).open();
+    const server = await pick(
+        message("local-service-select-server"),
+        "server.py",
+    );
+    if (!server) return;
+    if (
+        !/[\\/]server\.py$/i.test(server) ||
+        !(await IOUtils.exists(helper(server)))
+    )
+        throw new Error(message("local-service-invalid"));
+    const python = await pick(
+        message("local-service-select-python"),
+        "python.exe",
+    );
+    if (!python) return;
+    const entry = { server, python };
+    if (!(await validEntry(entry)))
+        throw new Error(message("local-service-invalid"));
+    // 只执行本机选定的解释器和安装目录里的入口，路径均作为独立参数传递。
+    await Zotero.Utilities.Internal.exec(python, [helper(server), "register"]);
+    const saved = await registeredLocalService();
+    if (!saved) throw new Error(message("local-service-invalid"));
+    return saved;
+}
+
 async function startIfNeeded(base: string, message: Message) {
     if (await ready(base, message)) return;
-    // 复用用户的桌面快捷方式，让工作区、解释器和凭据始终由同一个入口决定。
-    const desktop = Services.dirsvc.get("Desk", Components.interfaces.nsIFile);
-    const shortcut = PathUtils.join(desktop.path, "Zotero PDF2zh 翻译服务.lnk");
-    if (!(await IOUtils.exists(shortcut))) {
-        throw new Error(message("local-service-missing"));
-    }
-    Zotero.launchFile(shortcut);
+    const entry =
+        (await registeredLocalService()) ?? (await chooseLocalService(message));
+    if (!entry) throw new Error(message("local-service-missing"));
+    await Zotero.Utilities.Internal.exec(entry.python, [
+        helper(entry.server),
+        "start",
+    ]);
     const deadline = Date.now() + 90_000;
     do {
         await Zotero.Promise.delay(500);

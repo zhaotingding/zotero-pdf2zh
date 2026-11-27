@@ -12,11 +12,18 @@ const healthy = {
     },
 };
 const offline = { status: 0 };
+const python = "F:/研究工具/Runtime/python.exe";
+const server = "E:/Group Work/项目/server/server.py";
+const helper = "E:/Group Work/项目/server/utils/local_service.py";
+const registration = "appdata/Zotero/PDF2zh/local-service.json";
 
 function host(
     responses = [healthy] as Array<{ status: number; response?: object }>,
 ) {
-    const launched: string[] = [];
+    const launched: string[][] = [];
+    const files = new Set([python, server, helper, registration]);
+    const selections: Array<string | false> = [];
+    let record: object = { python, server };
     const probes: string[] = [];
     const zotero = {
         isWin: true,
@@ -28,15 +35,45 @@ function host(
                 return responses.length > 1 ? responses.shift() : responses[0];
             },
         },
-        launchFile: (path: string) => launched.push(path),
+        Utilities: {
+            Internal: {
+                exec: async (command: string, args: string[]) => {
+                    launched.push([command, ...args]);
+                    if (args[1] === "register") {
+                        files.add(registration);
+                        record = { python: command, server };
+                    }
+                },
+            },
+        },
         Promise: { delay: async () => {} },
     };
     Object.assign(globalThis, {
         Zotero: zotero,
-        Services: { dirsvc: { get: () => ({ path: "desktop" }) } },
+        Services: {
+            dirsvc: {
+                get: (id: string) => {
+                    assert.equal(id, "LocalAppData");
+                    return { path: "appdata" };
+                },
+            },
+        },
         Components: { interfaces: { nsIFile: {} } },
-        PathUtils: { join: (...parts: string[]) => parts.join("/") },
-        IOUtils: { exists: async () => true },
+        PathUtils: {
+            join: (...parts: string[]) => parts.join("/"),
+            parent: (path: string) => path.slice(0, path.lastIndexOf("/")),
+        },
+        IOUtils: {
+            exists: async (p: string) => files.has(p),
+            readJSON: async () => record,
+        },
+        ztoolkit: {
+            FilePicker: class {
+                async open() {
+                    return selections.shift() ?? false;
+                }
+            },
+        },
     });
     const ensure = (url = base) =>
         ensureTranslationService(
@@ -44,7 +81,17 @@ function host(
             () => {},
             (id) => id,
         );
-    return { ensure, launched, probes, zotero };
+    return {
+        ensure,
+        launched,
+        probes,
+        zotero,
+        files,
+        selections,
+        setRecord: (v: object) => {
+            record = v;
+        },
+    };
 }
 
 test("reuses a running service", async () => {
@@ -54,7 +101,7 @@ test("reuses a running service", async () => {
     assert.deepEqual(h.launched, []);
 });
 
-test("a local connection timeout during cold start still launches the shortcut", async () => {
+test("a local connection timeout during cold start launches the saved installation", async () => {
     const h = host();
     let calls = 0;
     h.zotero.HTTP.request = async () => {
@@ -66,7 +113,7 @@ test("a local connection timeout during cold start still launches the shortcut",
     assert.equal(h.launched.length, 1);
 });
 
-test("two translation batches wait for one shortcut launch and resume when ready", async () => {
+test("two translation batches start the installed Python once, with no desktop shortcut", async () => {
     const h = host([offline, offline, healthy]);
     let resumed = 0;
     await Promise.all(
@@ -74,7 +121,7 @@ test("two translation batches wait for one shortcut launch and resume when ready
     );
     assert.equal(resumed, 2);
     assert.equal(h.probes.length, 3);
-    assert.deepEqual(h.launched, ["desktop/Zotero PDF2zh 翻译服务.lnk"]);
+    assert.deepEqual(h.launched, [[python, helper, "start"]]);
 });
 
 test("a remote URL, different port or non-Windows host keeps its existing workflow", async () => {
@@ -92,16 +139,32 @@ test("a remote URL, different port or non-Windows host keeps its existing workfl
     assert.deepEqual(h.launched, []);
 });
 
-test("an unrelated listener and a missing shortcut fail before submission", async () => {
+test("an unrelated listener or cancelled first-time setup stops before submission", async () => {
     const h = host([
         { status: 200, response: { status: "ok", version: "other" } },
     ]);
     await assert.rejects(h.ensure(), /local-service-wrong/);
     assert.deepEqual(h.launched, []);
     const missing = host([offline]);
-    Object.assign(globalThis, { IOUtils: { exists: async () => false } });
+    missing.files.delete(registration);
     await assert.rejects(missing.ensure(), /local-service-missing/);
     assert.deepEqual(missing.launched, []);
+});
+
+test("a first install or moved checkout asks once and reuses its real files", async () => {
+    for (const moved of [false, true]) {
+        const h = host([offline, healthy, offline, healthy]);
+        if (moved) h.setRecord({ python, server: "E:/old/server.py" });
+        else h.files.delete(registration);
+        h.selections.push(server, python);
+        await h.ensure();
+        await h.ensure();
+        assert.deepEqual(h.launched, [
+            [python, helper, "register"],
+            [python, helper, "start"],
+            [python, helper, "start"],
+        ]);
+    }
 });
 
 test("a failed startup times out and the next click can start again", async (t) => {

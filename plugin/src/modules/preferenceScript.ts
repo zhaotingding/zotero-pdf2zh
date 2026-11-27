@@ -1,5 +1,7 @@
 import { config } from "../../package.json";
 import { setPref, getPref } from "../utils/prefs";
+import { getString } from "../utils/locale";
+import { chooseLocalService, ensureTranslationService, registeredLocalService } from "./pdf2zhLocalService";
 import {
     llmApiManager,
     LLMApiData,
@@ -195,6 +197,23 @@ function bindPrefEvents() {
         });
 
     // ********************* Server连接检查 *********************
+    if (Zotero.isWin) {
+        const field = doc.getElementById(`zotero-prefpane-${config.addonRef}-localServicePath`) as HTMLInputElement;
+        const updatePath = async () => {
+            field.value = (await registeredLocalService())?.server || "";
+            field.title = field.value;
+        };
+        doc.getElementById(`zotero-prefpane-${config.addonRef}-localServiceRow`)?.removeAttribute("hidden");
+        void updatePath().catch((error) => ztoolkit.log("PDF2zh local service registration", error));
+        doc.getElementById(`zotero-prefpane-${config.addonRef}-selectLocalService`)?.addEventListener("click", async () => {
+            try {
+                await chooseLocalService(getString);
+                await updatePath();
+            } catch (error) {
+                ztoolkit.getGlobal("alert")(String(error));
+            }
+        });
+    }
     // 新增：测试Server连接按钮事件
     doc
         .querySelector(`#zotero-prefpane-${config.addonRef}-checkConnection`)
@@ -853,6 +872,7 @@ async function checkServerConnection() {
     progressWindow.show();
 
     try {
+        await ensureTranslationService(serverUrl, () => {}, getString);
         const response = await axios.get(`${serverUrl}/health`, {
             timeout: 10000,
             headers: { "Content-Type": "application/json" },

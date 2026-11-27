@@ -60,3 +60,5 @@ pref-llmapi-edit      = Edit
 pref-llmapi-activate  = Activate
 pref-llmapi-totop     = Pin
 pref-check-connection = Check Connection
+pref-local-server = Local service location
+pref-select-local-server = Choose local service…

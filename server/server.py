@@ -1574,4 +1574,13 @@ if __name__ == '__main__':
     #    每个 Server 版本最多询问一次是否安全更新翻译环境。
     prepare_path()
     translator = PDFTranslator(args)
+    if os.name == "nt" and args.host in ("127.0.0.1", "localhost") and args.port == 8890:
+        from utils.local_service import port_in_use, remember_service
+
+        if not port_in_use():
+            try:
+                remember_service(__file__, data_root, sys.argv[1:], os.getcwd(),
+                                 desktop=os.environ.get("ZOTERO_PDF2ZH_DESKTOP") == "1")
+            except OSError as exc:
+                print(f"本地服务启动位置未能登记：{exc}")
     translator.run(args.host, args.port, debug=args.debug)
