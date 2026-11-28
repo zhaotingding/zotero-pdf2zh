@@ -170,7 +170,7 @@ class InlineFractionTests(unittest.TestCase):
         from server import PDFTranslator
 
         service = PDFTranslator(SimpleNamespace(enable_venv=False))
-        config = SimpleNamespace(skip_last_pages=1)
+        config = SimpleNamespace(skip_last_pages=1, sourceLang="en", targetLang="en")
         output = self.root / "output.mono.pdf"
 
         def engine(prepared, settings, task):

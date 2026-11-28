@@ -1185,7 +1185,10 @@ class PDFTranslator:
                 if task_id:
                     task_manager.update_task(task_id, {"message": f"正在核对成品排版（{layout}），第 {page}/{total} 页"})
 
-            fixed, review = check_output(input_path, path, layout, first, config.skip_last_pages, progress=progress)
+            fixed, review = check_output(
+                input_path, path, layout, first, config.skip_last_pages, progress=progress,
+                source_lang=config.sourceLang, target_lang=config.targetLang,
+            )
             print(f"排版检查（{layout}）：已修复 {fixed} 处，待核对原文页码 {sorted(review)}")
             if review:
                 config.layout_warnings[layout] = review

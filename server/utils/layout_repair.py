@@ -11,7 +11,6 @@ import pymupdf as pdf
 from PIL import Image, ImageFilter
 from pypdf.errors import PdfReadError
 from pypdf.generic import ArrayObject, ContentStream, DecodedStreamObject, FloatObject
-
 from utils.compound_math import _rules
 from utils.layout_audit import (
     RULE_KINDS,
@@ -21,6 +20,7 @@ from utils.layout_audit import (
     inspect_page,
     registered,
 )
+from utils.page_delivery import delivery_warning
 from utils.vector_figures import Figure, _fragment, clip_out
 
 
@@ -295,7 +295,7 @@ def _same_surroundings(before, after, areas, shifts):
     return difference.sum() <= 2 and cjk(before, shifts) == cjk(after, {})
 
 
-def _run_page(doc, original, index, src, slot, repair):
+def _run_page(doc, original, index, src, slot, repair, source_lang, target_lang):
     clip = slot.clip
     work = _scratch_page(doc, slot, src.page.rect)
     try:
@@ -315,6 +315,11 @@ def _run_page(doc, original, index, src, slot, repair):
 
         before = PageInk(work, render_final)
         issues = inspect_page(src, before)
+        warning = delivery_warning(src, before, source_lang, target_lang)
+        if warning:
+            # 页级证据不足以重建正文。保留整页和对象级诊断，交给读者核对。
+            issues.append(Issue(warning, src.page.rect, repairable=False))
+            return issues, 0, issues
         if not issues or not repair:
             return issues, 0, issues
         selected = [v for v in issues if v.repairable]
@@ -407,6 +412,9 @@ def check_output(
     skip_last=0,
     repair=True,
     progress=None,
+    *,
+    source_lang="en",
+    target_lang="zh-CN",
 ):
     """Audit native mono/LR/alternating output. Return actual fixes and unresolved source page numbers."""
     changed = 0
@@ -436,7 +444,7 @@ def check_output(
                 try:
                     src = PageInk(original[i])
                     pending, fixed, initial = _run_page(
-                        doc, original, i, src, slot, repair
+                        doc, original, i, src, slot, repair, source_lang, target_lang
                     )
                 except (pdf.FileDataError, PdfReadError) as exc:
                     warnings[i + 1] = ["此页绘制内容无法核对"]
@@ -470,7 +478,7 @@ def check_output(
                     if slot is None:
                         break
                     remaining, _, _ = _run_page(
-                        check, original, i, PageInk(original[i]), slot, False
+                        check, original, i, PageInk(original[i]), slot, False, source_lang, target_lang
                     )
                     known = {(v.kind, tuple(v.box)) for v in pending}
                     if any((v.kind, tuple(v.box)) not in known for v in remaining):

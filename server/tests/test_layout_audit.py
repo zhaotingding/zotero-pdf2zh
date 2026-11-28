@@ -14,7 +14,6 @@ from pypdf.generic import (
     NameObject,
     TextStringObject,
 )
-
 from utils.auto_outline import add_review_bookmarks
 from utils.layout_audit import PageInk, inspect_page
 from utils.layout_repair import check_output
@@ -144,7 +143,7 @@ class LayoutAuditTests(unittest.TestCase):
                 )
                 dual.save(target)
             before = sha256(target.read_bytes()).digest()
-            count, review = check_output(source, target, "LR", True)
+            count, review = check_output(source, target, "LR", True, target_lang="en")
             self.assertEqual(count, 0)
             self.assertIn("彩底公式", review[1])
             self.assertEqual(sha256(target.read_bytes()).digest(), before)
@@ -163,10 +162,11 @@ class LayoutAuditTests(unittest.TestCase):
                             for v in inspect_page(PageInk(original[i]), PageInk(old[i]))
                         ],
                     )
-            count, warnings = check_output(src, out)
+            # The geometry fixture intentionally preserves the same English prose on both sides.
+            count, warnings = check_output(src, out, target_lang="en")
             self.assertEqual(warnings, {})
             self.assertGreaterEqual(count, 3)
-            self.assertEqual(check_output(src, out, repair=False), (0, {}))
+            self.assertEqual(check_output(src, out, repair=False, target_lang="en"), (0, {}))
             with pdf.open(src) as original, pdf.open(out) as result:
                 bars = PageInk(result[0])
                 self.assertTrue(bars.has_bar(pdf.Rect(155, 68.725, 166, 69.275)))
@@ -187,7 +187,7 @@ class LayoutAuditTests(unittest.TestCase):
             src, out = Path(tmp, "source.pdf"), Path(tmp, "test.mono.pdf")
             fixture(src)
             fixture(out, True, True)
-            count, warnings = check_output(src, out)
+            count, warnings = check_output(src, out, target_lang="en")
             self.assertIn("分数线", warnings[1])
             self.assertGreater(count, 0)
             config = SimpleNamespace(
@@ -236,7 +236,7 @@ class LayoutAuditTests(unittest.TestCase):
                                 for doc in docs:
                                     result.insert_pdf(doc, from_page=i, to_page=i)
                         result.save(out)
-                    count, warnings = check_output(src, out, mode, first)
+                    count, warnings = check_output(src, out, mode, first, target_lang="en")
                     self.assertEqual(warnings, {})
                     self.assertGreaterEqual(count, 3)
                     with pdf.open(src) as original, pdf.open(out) as result:
