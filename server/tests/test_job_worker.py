@@ -24,25 +24,41 @@ class WorkerTests(unittest.TestCase):
         import server
 
         def execute(_worker, args, _progress):
-            path = Path(args[4])
-            target = path.with_name("result.mono.pdf")
-            target.write_bytes(path.read_bytes())
-            return {
-                "status": "success",
-                "fileList": [target.name],
-                "layoutWarnings": {"mono": {2: ["分数线"]}},
-                "message": "成功生成 1 个文件；排版待核对的原文页码：2",
-            }
+            task_id, path, config = args[3:6]
+            with patch.object(server, "output_folder", str(Path(path).parent)):
+                return processor._execute_translate_job(
+                    task_id, path, config, config.engine
+                )
+
+        def offline_engine(_self, prepared, config, task_id):
+            # 只替代引擎翻译。成品核对、告警入历史、书签和附件下载走实际服务代码。
+            target = Path(server.output_folder, "result.mono.pdf")
+            with pdf.open() as doc:
+                for i in range(3):
+                    p = doc.new_page(width=300, height=150)
+                    p.insert_text((24, 50), "我们估计了响应", fontname="china-s")
+                    if i == 1:
+                        p.draw_rect(p.rect, color=None, fill=(1, 1, 1))
+                    if i == 2:
+                        p.insert_text((130, 60), "x", fontname="tiit", fontsize=12)
+                        p.insert_text((137, 60), "g", fontname="tiit", fontsize=8)
+                doc.save(target)
+            return [str(target)]
 
         with pdf.open() as source:
-            source.new_page()
-            source.new_page()
+            for i in range(3):
+                p = source.new_page(width=300, height=150)
+                p.insert_text((20, 50), "We estimate the response.")
+                if i == 2:
+                    p.insert_text((120, 60), "x", fontname="tiit", fontsize=12)
+                    p.insert_text((127, 65), "g", fontname="tiit", fontsize=8)
             data = base64.b64encode(source.tobytes()).decode()
         with (
             TemporaryDirectory() as tmp,
             patch.object(server, "output_folder", tmp),
             patch.object(server, "task_manager", TaskManager()),
             patch.object(server, "run_isolated", side_effect=execute),
+            patch.object(server.PDFTranslator, "_run_pdf2zh_next", offline_engine),
         ):
             processor = server.PDFTranslator(SimpleNamespace(enable_venv=False))
             with processor.app.test_client() as client:
@@ -54,10 +70,31 @@ class WorkerTests(unittest.TestCase):
                             "fileContent": data,
                             "engine": "pdf2zh_next",
                             "service": "openai",
+                            "mono": True,
+                            "dual": False,
+                            "noDual": True,
                         },
                     )
                     self.assertEqual(reply.status_code, 200)
-                    self.assertIn("2", reply.json["layoutWarnings"]["mono"])
+                    self.assertEqual(
+                        reply.json["layoutWarnings"]["mono"],
+                        {"2": ["译侧正文不可见"], "3": ["行内上下标位置"]},
+                    )
+                    with client.get(
+                        "/translatedFile/result.mono.pdf", buffered=True
+                    ) as file:
+                        self.assertEqual(file.status_code, 200)
+                        with pdf.open(stream=file.data, filetype="pdf") as downloaded:
+                            bookmarks = {
+                                row[1]: row[3]["page"]
+                                for row in downloaded.get_toc(False)
+                            }
+                            self.assertEqual(
+                                bookmarks["原文第 2 页 · 译侧正文不可见"], 1
+                            )
+                            self.assertEqual(
+                                bookmarks["原文第 3 页 · 行内上下标位置"], 2
+                            )
                     job = client.get("/api/history").json["history"][0]
                     self.assertEqual(
                         job["result"]["layoutWarnings"], reply.json["layoutWarnings"]

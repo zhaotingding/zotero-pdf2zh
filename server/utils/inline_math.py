@@ -53,7 +53,7 @@ _ACCENTS = frozenset("^ˆ˜~¯ˉ˙¨ˇ˘´`→")
 _PRIMES = frozenset("′″‴")
 
 
-def _script_side(base, script):
+def script_side(base, script):
     if not (script.char.isalnum() or script.char in _PRIMES or script.char in "*+-−"):
         return None
     if (
@@ -91,7 +91,7 @@ def _variable_end(glyphs, i):
         script = glyphs[end]
         if script is None:
             break
-        side = _script_side(base, script)
+        side = script_side(base, script)
         if side is None or side in sides:
             break
         sides.add(side)

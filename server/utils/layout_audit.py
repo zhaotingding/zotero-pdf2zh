@@ -10,13 +10,13 @@ from itertools import pairwise
 import numpy as np
 import pymupdf as pdf
 from PIL import Image, ImageFilter
-
 from utils.compound_math import (
     inline_blanks,
     is_math_face,
     is_math_text,
     math_words_only,
 )
+from utils.inline_script_audit import misplaced_scripts
 from utils.table_layout import header_offsets, rules_match, table_features
 from utils.text_layout import latin_words
 from utils.vector_figures import CAPTION, _lines
@@ -848,6 +848,8 @@ def _blank_issues(src, dst, blanks):
 
 def inspect_page(src, dst):
     issues = list(_split_words(src, dst))
+    for box, destination, reason in misplaced_scripts(src, dst):
+        issues.append(Issue("行内上下标位置", box, destination, repairable=False, detail=reason))
     for table in src.table_features[0]:
         offsets = header_offsets(table, dst)
         if offsets is None or offsets:
