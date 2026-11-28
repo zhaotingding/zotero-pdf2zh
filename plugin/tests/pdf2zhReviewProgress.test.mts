@@ -94,7 +94,12 @@ function runZotero(
             "id",
         );
     helper.fetchAndAttachPDF = async () => {};
-    return { run: () => helper.processWorker("translate"), windows, waits };
+    return {
+        run: () => helper.processWorker("translate"),
+        windows,
+        waits,
+        helper,
+    };
 }
 
 test("imported papers retain their own source-page warnings in a mixed batch", async () => {
@@ -152,4 +157,23 @@ test("ordinary success keeps its original close delay; hidden progress still rep
     );
     await warning.run();
     assert.match(warning.windows[0].lines[0].text, /b\.pdf.*4/);
+});
+
+test("polling preserves warnings and task-scoped downloads across nested and top-level fields", () => {
+    const { helper } = runZotero([]);
+    const payload = helper.completedTaskPayload(
+        {
+            taskId: "id",
+            finished: true,
+            status: "success",
+            fileList: ["a.mono.pdf"],
+            layoutWarnings: { mono: { 2: ["blank"] } },
+            result: { status: "success", taskId: "id", taskFiles: true },
+        },
+        "id",
+    );
+    assert.equal(payload.taskFiles, true);
+    assert.equal(payload.taskId, "id");
+    assert.equal(payload.fileList[0], "a.mono.pdf");
+    assert.equal(payload.layoutWarnings.mono[2][0], "blank");
 });

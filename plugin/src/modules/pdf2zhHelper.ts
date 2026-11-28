@@ -537,10 +537,8 @@ export class PDF2zhHelperFactory {
         if (!succeeded) {
             return null;
         }
-        if (nested && nested.status === "success" && files.length > 0) {
-            return nested as { status: string; message?: string };
-        }
         return {
+            ...nested,
             status: "success",
             fileList: files,
             filePaths: paths,
