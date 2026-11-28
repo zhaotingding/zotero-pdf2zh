@@ -204,6 +204,16 @@ class LayoutAuditTests(unittest.TestCase):
                 self.assertEqual(sum("排版待核对" in v[1] for v in titles), 1)
                 self.assertEqual(titles[-1], [2, "原文第 1 页 · 分数线", 1])
 
+    def test_page_language_warning_keeps_verified_local_repairs(self):
+        with TemporaryDirectory() as tmp:
+            src, out = Path(tmp, "source.pdf"), Path(tmp, "result.mono.pdf")
+            fixture(src)
+            fixture(out, True)
+            count, warnings = check_output(src, out, source_lang="en", target_lang="zh-CN")
+            self.assertGreaterEqual(count, 3)
+            self.assertEqual(warnings, {1: ["译侧疑似保留原文"]})
+            self.assertEqual(check_output(src, out, repair=False), (0, warnings))
+
     def test_spreads_and_alternating_pages_edit_only_the_translated_side(self):
         with TemporaryDirectory() as tmp:
             src, bad = Path(tmp, "source.pdf"), Path(tmp, "bad.pdf")

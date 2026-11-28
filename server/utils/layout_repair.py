@@ -316,10 +316,10 @@ def _run_page(doc, original, index, src, slot, repair, source_lang, target_lang)
         before = PageInk(work, render_final)
         issues = inspect_page(src, before)
         warning = delivery_warning(src, before, source_lang, target_lang)
-        if warning:
-            # 页级证据不足以重建正文。保留整页和对象级诊断，交给读者核对。
-            issues.append(Issue(warning, src.page.rect, repairable=False))
-            return issues, 0, issues
+        page_issue = Issue(warning, src.page.rect, repairable=False, page_level=True) if warning else None
+        if page_issue:
+            # 整页可疑只标记待核对，仍可修复有独立证据的局部排版错误。
+            issues.append(page_issue)
         if not issues or not repair:
             return issues, 0, issues
         selected = [v for v in issues if v.repairable]
@@ -356,6 +356,9 @@ def _run_page(doc, original, index, src, slot, repair, source_lang, target_lang)
         work = doc.reload_page(work)
         after = PageInk(work)
         remaining = inspect_page(src, after)
+        if page_issue:
+            # 双语页面可能在内层 Form 外有遮挡。待保存后以实际译侧的渲染为准。
+            remaining.append(page_issue)
         outside = {
             (face, round(x, 1), round(y, 1))
             for _, x, y, face in removed
@@ -483,6 +486,12 @@ def check_output(
                     known = {(v.kind, tuple(v.box)) for v in pending}
                     if any((v.kind, tuple(v.box)) not in known for v in remaining):
                         break
+                    kinds = {v.kind for v in pending if not v.page_level}
+                    kinds.update(v.kind for v in remaining if v.page_level)
+                    if kinds:
+                        warnings[i + 1] = sorted(kinds)
+                    else:
+                        warnings.pop(i + 1, None)
                 else:
                     verified = True
             if verified:

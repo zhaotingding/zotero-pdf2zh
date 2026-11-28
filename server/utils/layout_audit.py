@@ -50,6 +50,7 @@ class Issue:
     repairable: bool = True
     detail: str = ""
     shifts: dict | None = None
+    page_level: bool = False
 
 
 def _horizontal(draw):
