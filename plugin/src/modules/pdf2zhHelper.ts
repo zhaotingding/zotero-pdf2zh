@@ -186,9 +186,16 @@ export class PDF2zhHelperFactory {
                 });
                 break;
             case "file-done":
-                text = getString("operation-progress-file-done", {
-                    args: { fileName: update.fileName },
-                });
+                text = update.reviewPages
+                    ? getString("operation-progress-file-done-review", {
+                          args: {
+                              fileName: update.fileName,
+                              pages: update.reviewPages,
+                          },
+                      })
+                    : getString("operation-progress-file-done", {
+                          args: { fileName: update.fileName },
+                      });
                 break;
             case "file-failed":
                 text = getString("operation-progress-file-failed", {
@@ -297,8 +304,17 @@ export class PDF2zhHelperFactory {
                 onProgress,
             );
             onProgress?.({ phase: "importing", fileName, endpoint });
-            await this.handleResponse(response, item, config);
-            onProgress?.({ phase: "file-done", fileName, endpoint });
+            const reviewPages = await this.handleResponse(
+                response,
+                item,
+                config,
+            );
+            onProgress?.({
+                phase: "file-done",
+                fileName,
+                endpoint,
+                reviewPages,
+            });
         } catch (error) {
             ztoolkit.log(`处理单个文件失败: ${fileName}, 错误: ${error}`);
             const message =
@@ -529,6 +545,7 @@ export class PDF2zhHelperFactory {
             fileList: files,
             filePaths: paths,
             outputDir: String(nested?.outputDir || task.outputDir || ""),
+            layoutWarnings: nested?.layoutWarnings ?? task.layoutWarnings,
         };
     }
 
@@ -711,9 +728,49 @@ export class PDF2zhHelperFactory {
             );
         }
         if (attached > 0) {
-            return;
+            return this.layoutReviewPages(
+                response.layoutWarnings,
+                fileList,
+                config.dualMode,
+            );
         }
         throw new Error(getString("operation-error-no-files"));
+    }
+
+    // 告警按原文物理页编号。仅展示本次返回的布局，同篇的单双语结果分别标明。
+    static layoutReviewPages(
+        warnings: unknown,
+        files: string[],
+        dualMode: string,
+    ): string {
+        if (!warnings || typeof warnings !== "object") return "";
+        const layouts = new Set(
+            files.map((file) => {
+                const type = this.getFileType(file);
+                return type === PDFType.MONO || type === PDFType.MONO_CUT
+                    ? "mono"
+                    : dualMode;
+            }),
+        );
+        const groups: string[] = [];
+        for (const layout of layouts) {
+            const notes = (warnings as Record<string, unknown>)[layout];
+            if (!notes || typeof notes !== "object" || Array.isArray(notes))
+                continue;
+            const pages = Object.keys(notes)
+                .filter((key) => /^[1-9]\d*$/.test(key))
+                .map(Number)
+                .sort((a, b) => a - b);
+            if (pages.length) {
+                const numbers = pages.join(", ");
+                groups.push(
+                    layouts.size === 1
+                        ? numbers
+                        : layout + " (" + numbers + ")",
+                );
+            }
+        }
+        return groups.join(" / ");
     }
     // ************* PDF Utils *************
     static async blobToBase64(blob: Blob): Promise<string> {
@@ -1215,6 +1272,7 @@ class JobProgressPopup {
         lineCount: number;
         batches: number;
         closeToken: number;
+        hasReviews: boolean;
     } | null = null;
 
     private window: any;
@@ -1223,6 +1281,7 @@ class JobProgressPopup {
     private total: number;
     private done = 0;
     private finishedFiles = new Set<number>();
+    private reviewLines = new Map<number, string>();
     private enabled: boolean;
 
     static shouldShow(): boolean {
@@ -1294,6 +1353,7 @@ class JobProgressPopup {
                 lineCount: 0,
                 batches: 0,
                 closeToken: 0,
+                hasReviews: false,
             };
         }
         return JobProgressPopup.shared;
@@ -1331,6 +1391,12 @@ class JobProgressPopup {
     }
 
     updateFile(update: JobProgressUpdate) {
+        if (update.phase === "file-done" && update.reviewPages) {
+            this.reviewLines.set(
+                update.current,
+                PDF2zhHelperFactory.formatJobProgressText(update),
+            );
+        }
         if (!this.enabled) {
             return;
         }
@@ -1348,7 +1414,7 @@ class JobProgressPopup {
             type:
                 update.phase === "file-failed"
                     ? "error"
-                    : update.phase === "file-done"
+                    : update.phase === "file-done" && !update.reviewPages
                       ? "success"
                       : "default",
             progress: fileProgress,
@@ -1388,25 +1454,46 @@ class JobProgressPopup {
 
     complete(succeeded: number, failed: number) {
         if (!this.enabled) {
+            // 关闭常规进度后，只为确有待核对页的批次显示一次结果。
+            if (this.reviewLines.size) {
+                const notice = new ztoolkit.ProgressWindow(
+                    getString("operation-progress-title"),
+                    {
+                        closeTime: 60000,
+                        closeOnClick: true,
+                        closeOtherProgressWindows: false,
+                    },
+                );
+                for (const text of this.reviewLines.values())
+                    notice.createLine({ text, type: "default" });
+                notice.show();
+            }
             return;
         }
         this.changeLine(this.summaryIdx, {
-            text: getString("operation-batch-completed", {
-                args: {
-                    succeeded,
-                    failed,
-                    kind:
-                        failed > 0 && succeeded === 0
-                            ? "failed"
-                            : failed > 0
-                              ? "mixed"
-                              : "success",
-                },
-            }),
+            text:
+                getString("operation-batch-completed", {
+                    args: {
+                        succeeded,
+                        failed,
+                        kind:
+                            failed > 0 && succeeded === 0
+                                ? "failed"
+                                : failed > 0
+                                  ? "mixed"
+                                  : "success",
+                    },
+                }) +
+                (this.reviewLines.size
+                    ? " · " +
+                      getString("operation-batch-review", {
+                          args: { count: this.reviewLines.size },
+                      })
+                    : ""),
             type:
                 failed > 0 && succeeded === 0
                     ? "error"
-                    : failed > 0
+                    : failed > 0 || this.reviewLines.size > 0
                       ? "default"
                       : "success",
             progress: 100,
@@ -1415,12 +1502,13 @@ class JobProgressPopup {
         if (!shared) {
             return;
         }
+        shared.hasReviews ||= this.reviewLines.size > 0;
         shared.batches = Math.max(0, shared.batches - 1);
         if (shared.batches > 0) {
             return;
         }
         const token = ++shared.closeToken;
-        Zotero.Promise.delay(8000).then(() => {
+        Zotero.Promise.delay(shared.hasReviews ? 60000 : 8000).then(() => {
             if (
                 !JobProgressPopup.shared ||
                 JobProgressPopup.shared.closeToken !== token ||

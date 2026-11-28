@@ -74,5 +74,6 @@ export interface JobProgressUpdate {
     total: number;
     percent?: number;
     detail?: string;
+    reviewPages?: string;
     error?: string;
 }
