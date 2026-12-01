@@ -26,6 +26,7 @@ from pypdf.generic import (
 
 from utils.inline_accents import restore_glyph_metrics
 from utils.inline_math import _cmap, apply_paint_edits
+from utils.visual_math import find_visual_formulas
 
 # Operators/symbols and upright companion faces are separate in TeX's PDF fonts.
 _MATH = re.compile(
@@ -92,6 +93,7 @@ class Paint:
     data: bytes
     glyphs: list
     advance: float
+    spacing: tuple = (0.0, 0.0)
 
     @property
     def box(self):
@@ -181,7 +183,7 @@ def _fraction_labels(paints, rules, faces):
     return labels
 
 
-def _paints(page, ops, fonts, known_math, rules):
+def _paints(page, ops, fonts, known_math, rules, collect_visual=False):
     # Match simple-font bytes to the actual glyphs in paint order. A different count
     # (e.g. a nested Form reusing the face) disqualifies the face on this page.
     traces = _trace(page)
@@ -192,6 +194,7 @@ def _paints(page, ops, fonts, known_math, rules):
             faces[name] = str(font.get("/BaseFont", "")).split("+")[-1].lstrip("/")
     offsets = Counter()
     text_shows = []
+    visual_shows = []
     upright_labels = set()
     text_operands = set()
     ctm = tm = pdf.Matrix(1, 1)
@@ -225,11 +228,16 @@ def _paints(page, ops, fonts, known_math, rules):
             glyphs = traces.get(family, ())[start : start + len(data)]
             mx = tm * ctm
             paint = None
+            ordinary_spacing = params == defaults
             if (
                 data
                 and len(glyphs) == len(data)
                 and all(ok for _, ok in glyphs)
-                and params == defaults
+                and (
+                    ordinary_spacing
+                    or collect_visual
+                    and all(params[key] == defaults[key] for key in (b"Tz", b"Ts", b"Tr"))
+                )
                 and size > 0
                 and mx.a > 0
                 and mx.d > 0
@@ -250,12 +258,13 @@ def _paints(page, ops, fonts, known_math, rules):
                     )
                 label = not math and re.fullmatch(r"[^\W\d_][\w-]*", value)
                 possible_operand = bool(rules and not math and _WORD.search(value))
-                if (
+                legacy = ordinary_spacing and (
                     math
                     or label
                     or possible_operand
                     or value.strip() in {"=", ":=", "≤", "≥", "+", "−"}
-                ):
+                )
+                if legacy or collect_visual:
                     face = fonts[font]
                     widths = face.get("/Widths")
                     if widths is not None:
@@ -268,11 +277,19 @@ def _paints(page, ops, fonts, known_math, rules):
                         delta = sum(float(widths[b - first]) for b in data) - sum(
                             float(v) for v in parts if not isinstance(v, bytes)
                         )
-                        paint = Paint(i, font, size, mx.a, mx.d, data, chars, delta)
-                        if label:
-                            upright_labels.add(i)
-                        if possible_operand:
-                            text_operands.add(i)
+                        tc, tw = params[b"Tc"], params[b"Tw"]
+                        # An empty TJ has no character/word spacing. Preserve
+                        # the full advance of the original show in font units.
+                        delta += 1000 * (tc * len(data) + tw * data.count(b" ")) / size
+                        candidate = Paint(i, font, size, mx.a, mx.d, data, chars, delta, (tc, tw))
+                        if collect_visual:
+                            visual_shows.append((family, candidate))
+                        if legacy:
+                            paint = candidate
+                            if label:
+                                upright_labels.add(i)
+                            if possible_operand:
+                                text_operands.add(i)
             text_shows.append((family, paint))
         elif op in (b"Do", b"BI", b"INLINE IMAGE"):
             text_shows.append((None, None))
@@ -300,7 +317,9 @@ def _paints(page, ops, fonts, known_math, rules):
         )
         if not _script_position(base, paint, nested=nested, large=large):
             paints[i] = None
-    return paints, faces
+    return paints, faces, [
+        paint for face, paint in visual_shows if offsets[face] == len(traces[face])
+    ]
 
 
 def _rules(page, ops):
@@ -443,7 +462,7 @@ def _has_numerator_and_denominator(rule, group, em):
     )
 
 
-def _compound_font(writer, fonts, paints, rules, box, baseline, em, originals):
+def _compound_font(writer, fonts, paints, rules, box, baseline, em, originals, text=None):
     # All original font outlines, glyph positions and the actual thickness of
     # every rule share a single coordinate system inside the Type 3 glyph.
     scale = 1000 / em
@@ -462,14 +481,26 @@ def _compound_font(writer, fonts, paints, rules, box, baseline, em, originals):
     metrics = f"{width:.6f} 0 {coords} d1"
     parts = [f"q {scale:.9f} 0 0 {scale:.9f} 0 0 cm", "BT"]
     used = DictionaryObject()
-    for paint in paints:
-        used[paint.font] = fonts.raw_get(paint.font)
-        parts.append(f"{paint.font} {paint.size:.7f} Tf")
-        for b, glyph in zip(paint.data, paint.glyphs, strict=True):
-            x, y = glyph[2]
-            parts.append(
-                f"{paint.xscale:.7f} 0 0 {paint.yscale:.7f} {x - box.x0:.7f} {baseline - y:.7f} Tm <{b:02x}> Tj"
-            )
+    letters = [
+        (glyph, byte, paint)
+        for paint in paints
+        for byte, glyph in zip(paint.data, paint.glyphs, strict=True)
+        if not text or not chr(glyph[0]).isspace()
+    ]
+    if text:
+        # The Unicode mapping and the PDF glyph positions must use the same
+        # visual order. The round-trip check still guards the rendered ink.
+        letters.sort(key=lambda item: item[0][2])
+    previous = None
+    for glyph, byte, paint in letters:
+        if paint is not previous:
+            used[paint.font] = fonts.raw_get(paint.font)
+            parts.append(f"{paint.font} {paint.size:.7f} Tf")
+            previous = paint
+        x, y = glyph[2]
+        parts.append(
+            f"{paint.xscale:.7f} 0 0 {paint.yscale:.7f} {x - box.x0:.7f} {baseline - y:.7f} Tm <{byte:02x}> Tj"
+        )
     parts.append("ET")
     for rule in rules:
         r = rule.box
@@ -493,7 +524,7 @@ def _compound_font(writer, fonts, paints, rules, box, baseline, em, originals):
         "Q",
     ]
     glyph = _stream(writer, "\n".join(proxy).encode("ascii"))
-    logical = "".join(p.text for p in paints) or "_"
+    logical = text or "".join(p.text for p in paints) or "_"
     fingerprint = hashlib.sha256(logical.encode()).hexdigest()[:20]
     original = _cmap({b"\x01": logical}, "CompoundUnicode" + fingerprint)
     marked = _cmap({b"\x01": "\ue000"}, "PDF2zhInlineCompound" + fingerprint)
@@ -535,6 +566,67 @@ def _compound_font(writer, fonts, paints, rules, box, baseline, em, originals):
     return alias, width
 
 
+def _protect_group(writer, fonts, group, strokes, box, baseline, em, originals, edits, text=None):
+    alias, width = _compound_font(
+        writer, fonts, group, strokes, box, baseline, em, originals, text
+    )
+    for paint in group:
+        edits[paint.index] = (1, [([_numbers([-paint.advance])], b"TJ")])
+    for stroke in strokes:
+        for index in stroke.operations:
+            edits[index] = (1, [])
+    first = group[0]
+    x, y = first.glyphs[0][2]
+    fs = em / first.yscale
+    lead = (x - box.x0) * 1000 / em
+    tail = width - lead
+    slot = [
+        ([alias, FloatObject(fs)], b"Tf"),
+        ([FloatObject(100 * first.yscale / first.xscale)], b"Tz"),
+        ([FloatObject((y - baseline) / first.yscale)], b"Ts"),
+        ([ArrayObject([FloatObject(lead), ByteStringObject(b"\x01"), FloatObject(tail)])], b"TJ"),
+        ([NumberObject(0)], b"Ts"),
+        ([NumberObject(100)], b"Tz"),
+        ([first.font, FloatObject(first.size)], b"Tf"),
+    ]
+    tc, tw = first.spacing
+    if tc or tw:
+        slot[:0] = [([NumberObject(0)], b"Tc"), ([NumberObject(0)], b"Tw")]
+        slot.extend([([FloatObject(tc)], b"Tc"), ([FloatObject(tw)], b"Tw")])
+    edits[first.index][1][:0] = slot
+
+
+def _visual_groups(formulas, paints, rules, edits):
+    # Every visible glyph must belong to a complete editable text operator.
+    # Losing just a comma, script or neighbouring word disqualifies the rewrite.
+    glyphs = defaultdict(list)
+    by_index = {}
+    for paint in paints:
+        by_index[paint.index] = paint
+        for code, _, (x, y), _ in paint.glyphs:
+            if not chr(code).isspace():
+                glyphs[code, x, y].append(paint.index)
+    for formula in formulas:
+        expected = {g.key for g in formula.glyphs}
+        operators = [glyphs.get(key, ()) for key in expected]
+        if any(len(found) != 1 for found in operators):
+            continue
+        indexes = sorted({found[0] for found in operators})
+        if any(i in edits for i in indexes) or any(
+            rule.box.intersects(formula.box) for rule in rules
+        ):
+            continue
+        group = [by_index[i] for i in indexes]
+        used = {
+            (code, x, y)
+            for paint in group
+            for code, _, (x, y), _ in paint.glyphs
+            if not chr(code).isspace()
+        }
+        if used == expected:
+            yield formula, group
+
+
 def _rewrite(writer, page, visual, originals):
     if "/Resources" not in page or "/Contents" not in page or visual.rotation:
         return False
@@ -546,9 +638,10 @@ def _rewrite(writer, page, visual, originals):
     ops = content.operations
     rules = _rules(visual, ops)
     known_math = any(is_math_face(face[3]) for face in visual.get_fonts())
-    if not (known_math or rules):
+    formulas = find_visual_formulas(visual)
+    if not (known_math or rules or formulas):
         return False
-    paints, faces = _paints(visual, ops, fonts, known_math, rules)
+    paints, faces, visual_paints = _paints(visual, ops, fonts, known_math, rules, bool(formulas))
     edits = {}
     # 用有真实宽度的字形替代画在绝对坐标上的填空线。译文换行时整条线随段落移动。
     for i, (baseline, em) in inline_blanks(visual, [r.box for r in rules]).items():
@@ -621,38 +714,12 @@ def _rewrite(writer, page, visual, originals):
             if baselines
             else (box.y0 + box.y1) / 2 + em * 0.25
         )
-        alias, width = _compound_font(
-            writer, fonts, group, strokes, box, baseline, em, originals
+        _protect_group(writer, fonts, group, strokes, box, baseline, em, originals, edits)
+    for formula, group in _visual_groups(formulas, visual_paints, rules, edits):
+        _protect_group(
+            writer, fonts, group, [], formula.box, formula.anchor.origin[1],
+            formula.anchor.size, originals, edits, formula.text
         )
-        for p in group:
-            edits[p.index] = (1, [([_numbers([-p.advance])], b"TJ")])
-        for r in strokes:
-            for index in r.operations:
-                edits[index] = (1, [])
-        x, y = first.glyphs[0][2]
-        fs = em / first.yscale
-        lead = (x - box.x0) * 1000 / em
-        tail = width - lead
-        edits[first.index][1][:0] = [
-            ([alias, FloatObject(fs)], b"Tf"),
-            ([FloatObject(100 * first.yscale / first.xscale)], b"Tz"),
-            ([FloatObject((y - baseline) / first.yscale)], b"Ts"),
-            (
-                [
-                    ArrayObject(
-                        [
-                            FloatObject(lead),
-                            ByteStringObject(b"\x01"),
-                            FloatObject(tail),
-                        ]
-                    )
-                ],
-                b"TJ",
-            ),
-            ([NumberObject(0)], b"Ts"),
-            ([NumberObject(100)], b"Tz"),
-            ([first.font, FloatObject(first.size)], b"Tf"),
-        ]
     if edits:
         page[_N("/Contents")] = _stream(writer, apply_paint_edits(content, edits))
         resources[_N("/Font")] = fonts

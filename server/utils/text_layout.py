@@ -13,9 +13,81 @@ def latin_words(page):
             yield pdf.Rect(x0, y0, x1, y1), text
 
 
+def _align_heading_boundary(page, layout):
+    titles = [box for box in layout.boxes if layout.names[box.cls] == "title"]
+    if len(titles) < 2:
+        return
+    duplicates = set()
+    lines = None
+    for title in titles:
+        if id(title) in duplicates:
+            continue
+        a = pdf.Rect(*title.xyxy)
+        peers = [
+            other for other in titles
+            if other is not title and id(other) not in duplicates
+            and abs(a.x0 - other.xyxy[0]) < 2
+            and abs(a.y0 - other.xyxy[1]) < 1
+            and abs(a.y1 - other.xyxy[3]) < 1.5
+            and a.intersects(pdf.Rect(*other.xyxy))
+        ]
+        if not peers:
+            continue
+        bounds = pdf.Rect(a)
+        for peer in peers:
+            bounds |= pdf.Rect(*peer.xyxy)
+        below = [
+            other for other in layout.boxes
+            if layout.names[other.cls] == "plain text"
+            and abs(other.xyxy[0] - bounds.x0) <= 4
+            and -0.3 <= other.xyxy[1] - bounds.y1 <= 0.45 * bounds.height
+            and other.xyxy[2] >= bounds.x1 - 2
+        ]
+        if len(below) != 1:
+            continue
+        body = below[0]
+        body_box = pdf.Rect(*body.xyxy)
+        if lines is None:
+            # Texttrace gives a tighter ink boundary than the font ascent box.
+            lines = [
+                (pdf.Rect(s["bbox"]), s["chars"][0][2][1], s["size"])
+                for s in page.get_texttrace()
+                if s["type"] == 0 and s["opacity"] == 1
+                and s["dir"] == (1, 0) and len(s["chars"]) >= 5
+            ]
+        heading = [
+            (box, y, em) for box, y, em in lines
+            if abs(box.x0 - bounds.x0) <= 4 and bounds.y0 < y < bounds.y1
+            and bounds.x1 - 10 <= box.x1 <= bounds.x1 + 8
+        ]
+        if len(heading) != 1:
+            continue
+        ink, baseline, size = heading[0]
+        body_ink = [
+            box for box, y, em in lines
+            if abs(box.x0 - body_box.x0) <= 4
+            and 0.75 * size <= y - baseline <= 1.55 * size
+            and 0 < box.y0 - ink.y1 <= 0.45 * em
+        ]
+        if not body_ink:
+            continue
+        # BabelDOC rounds and pads detector bounds before assigning glyphs.
+        # End the title box inside the heading to keep its expanded lower edge
+        # out of the following capitals. Keep the complete first body line.
+        separator = (ink.y1 + min(box.y0 for box in body_ink)) / 2
+        title_end = max(baseline, separator - 1.6)
+        right = min(max(box.x1 for box in body_ink) + 0.4, body_box.x1 + 0.45 * size)
+        title.xyxy = (bounds.x0, bounds.y0, max(bounds.x1, ink.x1 + 0.4), title_end)
+        body.xyxy = (body_box.x0, separator, max(body_box.x1, right), body_box.y1)
+        duplicates.update(map(id, peers))
+    if duplicates:
+        layout.boxes = [box for box in layout.boxes if id(box) not in duplicates]
+
+
 def align_text_boxes(page, layout):
     if page.rotation or page.cropbox != page.rect:
         return
+    _align_heading_boundary(page, layout)
     plain = [
         (i, pdf.Rect(*box.xyxy))
         for i, box in enumerate(layout.boxes)

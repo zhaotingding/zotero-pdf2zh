@@ -7,12 +7,39 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import numpy as np
 import pymupdf as pdf
 
 from utils.layout_audit import PageInk, _fraction_features, inspect_page
 
 
 class ProseLayoutTests(unittest.TestCase):
+    def test_duplicate_heading_uses_separator_before_the_first_body_word(self):
+        from utils.text_layout import align_text_boxes
+
+        with pdf.open() as doc:
+            page = doc.new_page(width=270, height=145)
+            page.insert_text((35, 50), "Results on the held out data", fontname="hebo", fontsize=10)
+            page.insert_text((35, 61), "To evaluate our method, we compare all systems.", fontsize=9)
+            heading = SimpleNamespace(xyxy=np.asarray([34, 40, 151, 52.9]), cls=0)
+            duplicate = SimpleNamespace(xyxy=np.asarray([34, 40, 167, 53.2]), cls=0)
+            body = SimpleNamespace(xyxy=np.asarray([34, 54.8, 251, 100]), cls=1)
+            layout = SimpleNamespace(boxes=[heading, duplicate, body], names={0: "title", 1: "plain text"})
+            align_text_boxes(page, layout)
+            self.assertEqual(len(layout.boxes), 2)
+            self.assertGreater(body.xyxy[1] - heading.xyxy[3], 1)
+            self.assertLess(body.xyxy[1], 54.8)
+            self.assertGreaterEqual(heading.xyxy[2], 167)
+
+    def test_two_translated_lines_at_the_same_baseline_are_reported(self):
+        with pdf.open() as source, pdf.open() as output:
+            original = source.new_page()
+            placed = output.new_page()
+            original.insert_text((22, 70), "This paragraph has an intact first line.", fontsize=10)
+            placed.insert_text((22, 70), "这些结果支持这个结论", fontsize=10, fontname="china-s")
+            placed.insert_text((31, 72), "这是第二个重叠的译文", fontsize=10, fontname="china-s")
+            self.assertIn("译侧正文叠印", [v.kind for v in inspect_page(PageInk(original), PageInk(placed))])
+
     def test_managed_engine_runs_filter_in_its_selected_python_and_keeps_cli_options(
         self,
     ):

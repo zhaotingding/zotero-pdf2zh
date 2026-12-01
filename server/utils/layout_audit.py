@@ -20,6 +20,7 @@ from utils.inline_script_audit import misplaced_scripts
 from utils.table_audit import header_offsets, rules_match, table_features
 from utils.text_layout import latin_words
 from utils.vector_figures import CAPTION, _lines
+from utils.visual_math import find_visual_formulas
 
 
 @dataclass(frozen=True)
@@ -846,8 +847,95 @@ def _blank_issues(src, dst, blanks):
             )
 
 
+def _missing_formula_groups(src, dst):
+    formulas = find_visual_formulas(src.page)
+    if not formulas:
+        return
+    targets = defaultdict(list)
+    for glyph in dst.glyphs:
+        targets[glyph.char].append(glyph)
+    used = set()
+    for formula in formulas:
+        ax, ay = formula.anchor.origin
+        matched = None
+        for anchor in sorted(targets[formula.anchor.char], key=lambda g: abs(g.y - ay)):
+            if anchor in used:
+                continue
+            scale = anchor.size / formula.anchor.size
+            if not 0.50 <= scale <= 1.5:
+                continue
+            tol = max(0.45, 0.085 * anchor.size)
+            selected = set()
+            for g in formula.glyphs:
+                x = anchor.x + (g.origin[0] - ax) * scale
+                y = anchor.y + (g.origin[1] - ay) * scale
+                hit = next(
+                    (
+                        candidate
+                        for candidate in dst.band(pdf.Rect(x - tol, y - tol, x + tol, y + tol))
+                        if candidate.char == g.char
+                        and abs(candidate.size - g.size * scale) <= tol
+                        and candidate not in selected
+                        and candidate not in used
+                    ),
+                    None,
+                )
+                if hit is None:
+                    break
+                selected.add(hit)
+            else:
+                matched = selected
+                break
+        if matched is not None:
+            used.update(matched)
+        elif not _unchanged_patch(src, dst, formula.box):
+            yield Issue(
+                "行内公式整体", formula.box, repairable=False,
+                detail="缺少能同时对应全部符号、括号和脚标的译侧公式",
+            )
+
+
+def _overlapping_prose(page):
+    blocks = page.get_text("dict", flags=pdf.TEXTFLAGS_DICT & ~pdf.TEXT_PRESERVE_IMAGES)["blocks"]
+    rows = []
+    for block in blocks:
+        for line in block.get("lines", ()):
+            if line["dir"] != (1.0, 0.0):
+                continue
+            spans = []
+            for span in line["spans"]:
+                if not span.get("alpha", 255):
+                    continue
+                count = sum("\u3400" <= c <= "\u9fff" for c in span["text"])
+                if count:
+                    spans.extend([span] * count)
+            if len(spans) < 4:
+                continue
+            middle = sorted(spans, key=lambda span: span["origin"][1])[len(spans) // 2]
+            box = pdf.Rect(line["bbox"])
+            text = "".join(span["text"] for span in line["spans"])
+            rows.append((middle["origin"][1], box, middle["size"], text))
+    rows.sort(key=lambda row: row[0])
+    for i, (y, box, em, text) in enumerate(rows):
+        for j in range(i + 1, len(rows)):
+            y2, other, size, other_text = rows[j]
+            if y2 - y >= 0.38 * em:
+                break
+            same_row = abs(y2 - y) < 0.38 * min(em, size)
+            overlap = min(box.x1, other.x1) - max(box.x0, other.x0)
+            if same_row and overlap > max(3 * min(em, size), 0.34 * min(box.width, other.width)):
+                if text == other_text and abs(box.x0 - other.x0) < 0.3 and abs(y2 - y) < 0.3:
+                    continue
+                yield Issue(
+                    "译侧正文叠印", box & other, repairable=False,
+                    detail="两行中文的基线过近并占用了相同横向区域",
+                )
+
+
 def inspect_page(src, dst):
     issues = list(_split_words(src, dst))
+    issues.extend(_missing_formula_groups(src, dst))
+    issues.extend(_overlapping_prose(dst.page))
     for box, destination, reason in misplaced_scripts(src, dst):
         issues.append(Issue("行内上下标位置", box, destination, repairable=False, detail=reason))
     for table in src.table_features[0]:
