@@ -22,18 +22,19 @@ RUN docker --version
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
   PYTHONUNBUFFERED=1 \
+  ZOTERO_PDF2ZH_CONTAINER=1 \
   PORT=8890 \
   TZ=Asia/Shanghai \
-  ZOTERO_PDF2ZH_FROM_IMAGE=awwaawwa/pdfmathtranslate-next:latest
+  ZOTERO_PDF2ZH_FROM_IMAGE=awwaawwa/pdfmathtranslate-next:2.10.2@sha256:d7ff3755f8ae93a7d42a655ce228722990dbdddd5eaff7ea86ee8a3fb80bf453
 
 # server.zip 下载地址（默认官方 raw；下面给出镜像“注释示例”，需要时自行改）
-ARG SERVER_ZIP_URL="https://raw.githubusercontent.com/guaguastandup/zotero-pdf2zh/main/server.zip"
+ARG SERVER_ZIP_URL="https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/server.zip"
 # 可选：GitHub 代理前缀（默认空，不启用）
 # 需要时可在 docker-compose 的 build.args 里传入，例如 https://ghproxy.net/
 ARG GITHUB_PROXY_PREFIX=""
 # 备选镜像（示例，默认不启用）：
 #   jsDelivr（推荐公开文件直链）：
-#   ARG SERVER_ZIP_URL="https://cdn.jsdelivr.net/gh/guaguastandup/zotero-pdf2zh@main/server.zip"
+#   ARG SERVER_ZIP_URL="https://cdn.jsdelivr.net/gh/zhaotingding/zotero-pdf2zh@main/server.zip"
 
 WORKDIR /app
 
@@ -60,21 +61,17 @@ RUN python -m pip install -U pip && \
   pip install --no-cache-dir -i https://mirrors.ustc.edu.cn/pypi/simple \
   -r /app/server/requirements.txt))
 
-# 放置 pdf2zh_next 壳脚本：把调用转给 next 镜像
-# 关键：使用 --volumes-from $HOSTNAME 继承当前容器的挂载，从而在“子容器”里也能访问 /app/server/translated 与 /app/server/config
-RUN printf '%s\n' \
-  '#!/bin/sh' \
-  'set -eu' \
-  'img="${ZOTERO_PDF2ZH_FROM_IMAGE:-awwaawwa/pdfmathtranslate-next:latest}"' \
-  'cid="$(cat /etc/hostname)"' \
-  'exec docker run --rm --volumes-from "${cid}" -e TZ -e http_proxy -e https_proxy -e HF_ENDPOINT "$img" pdf2zh_next "$@"' \
-  > /usr/local/bin/pdf2zh_next && chmod +x /usr/local/bin/pdf2zh_next
+# The separate engine container runs the fork hooks from this Server build.
+COPY engine-entry.sh /usr/local/bin/pdf2zh_next
+RUN chmod +x /usr/local/bin/pdf2zh_next
+ENV ZOTERO_PDF2ZH_DOCKER_BRIDGE=1
 
 # 生成启动脚本：若挂载目录里缺失配置，则用备份示例生成；随后启动 server.py
 RUN printf '%s\n' \
   '#!/bin/sh' \
   'set -eu' \
-  'mkdir -p /app/server/translated /app/server/config' \
+  'mkdir -p /app/server/translated /app/server/config/.tmp' \
+  'export TMPDIR=/app/server/config/.tmp' \
   '# 首次启动生成 config.toml/config.json/venv.json（如果缺失）' \
   'if [ ! -f /app/server/config/config.toml ] && [ -f /opt/pdf2zh-defaults/config.toml.example ]; then' \
   '  cp /opt/pdf2zh-defaults/config.toml.example /app/server/config/config.toml' \
@@ -85,8 +82,8 @@ RUN printf '%s\n' \
   'if [ ! -f /app/server/config/venv.json ] && [ -f /opt/pdf2zh-defaults/venv.json.example ]; then' \
   '  cp /opt/pdf2zh-defaults/venv.json.example /app/server/config/venv.json' \
   'fi' \
-  '# 启动 server（固定 8890；禁用 venv、禁用自动更新；env_tool 让 server 走系统环境）' \
-  'exec python /app/server/server.py --enable_venv=False --check_update=False --port="${PORT:-8890}" --env_tool=system' \
+  '# 启动 Server：使用系统环境，发现更新只通知' \
+  'update_option=--check_update=False; if grep -q -- --update-mode /app/server/server.py; then update_option=--update-mode=notify; fi; exec python /app/server/server.py --enable_venv=False "$update_option" --host=0.0.0.0 --port="${PORT:-8890}"' \
   > /usr/local/bin/entrypoint.sh && chmod +x /usr/local/bin/entrypoint.sh
 
 EXPOSE 8890

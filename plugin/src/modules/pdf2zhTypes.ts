@@ -14,7 +14,7 @@ export interface WenyiOptions {
     prompt_genre?: "academic" | "literary";
     pipeline?: {
         book_understanding?: boolean;
-        translation_mode?: "standard" | "best_of_three";
+        translation_mode?: "standard" | "three_draft_synthesis";
         polish?: boolean;
         review?: boolean;
         annotation_alignment?: boolean;
@@ -29,6 +29,7 @@ export interface WenyiOptions {
 }
 
 export interface ServerConfig {
+    glossaryCsv?: string;
     serverUrl: string;
     threadNum: string;
     qps: string;
@@ -67,6 +68,7 @@ export interface ServerConfig {
     skipClean: string;
     disableRichTextTranslate: string;
     enhanceCompatibility: string;
+    mathCompatibility?: string;
     translateTableText: string;
     skipReferences: string;
     tableMode?: import("./pdf2zhTableMode").TableMode | "";
@@ -96,5 +98,6 @@ export interface JobProgressUpdate {
     total: number;
     percent?: number;
     detail?: string;
+    reviewPages?: string;
     error?: string;
 }

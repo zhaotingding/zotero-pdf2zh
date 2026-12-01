@@ -10,7 +10,7 @@ import re
 import shutil
 from pathlib import Path
 
-from utils.deepseek_thinking import FLASH_PATCH_FLAG
+from utils.deepseek_thinking import EFFORT_PATCH_FLAG, FLASH_PATCH_FLAG
 from statistics import median
 
 from utils.table_batching import process_page_in_table_batches
@@ -38,6 +38,7 @@ from utils.table_layout import (
 )
 from utils.table_images import avoid_images, image_boxes, overlaps, rect
 from utils.table_mode import parse_table_mode
+from utils.math_compat import FLAG as MATH_FLAG
 from utils.table_semantics import group_table_semantics
 from utils.table_structure import (
     atomic_label_translation,
@@ -52,6 +53,9 @@ from utils.table_structure import (
 
 FLAG = "--zotero-table-mode"
 REFERENCE_FLAG = "--zotero-reference-skip"
+# 增强表格 hook 依赖 babeldoc.format.pdf.document_il.midend.* 的内部结构;
+# 0.7.1 重构后这些模块路径已移除(2026-11-28 实测 import 失败), 在新挂点
+# 落地前保持 fail-closed, 用户通过 [ZOTERO:TABLE-SKIP] 标记看到降级原因。
 SUPPORTED_BABELDOC_VERSIONS = ("0.6.2", "0.6.4")
 logger = logging.getLogger(__name__)
 
@@ -74,6 +78,8 @@ def warn_native_table_fallback():
         version("BabelDOC"),
         ", ".join(SUPPORTED_BABELDOC_VERSIONS),
     )
+    # 短标记走 stdout, server 端翻译成任务消息, 用户知道降级原因。
+    print("[ZOTERO:TABLE-SKIP] native")
 
 
 def prepare_table_runtime_command(command):
@@ -81,15 +87,22 @@ def prepare_table_runtime_command(command):
         FLAG not in command
         and REFERENCE_FLAG not in command
         and FLASH_PATCH_FLAG not in command
+        and MATH_FLAG not in command
+        and EFFORT_PATCH_FLAG not in command
     ):
         return command
     args = list(command)
+    math_compat = MATH_FLAG in args
+    if math_compat:
+        args.remove(MATH_FLAG)
     reference_skip = REFERENCE_FLAG in args
     if reference_skip:
         args.remove(REFERENCE_FLAG)
-    flash_patch = FLASH_PATCH_FLAG in args
-    if flash_patch:
-        args.remove(FLASH_PATCH_FLAG)
+    # effort 旗标与 flash 补丁共用同一个安装器(含 validate_settings 绕过)
+    flash_patch = FLASH_PATCH_FLAG in args or EFFORT_PATCH_FLAG in args
+    for policy_flag in (FLASH_PATCH_FLAG, EFFORT_PATCH_FLAG):
+        while policy_flag in args:
+            args.remove(policy_flag)
     mode = None
     if FLAG in args:
         index = args.index(FLAG)
@@ -97,12 +110,13 @@ def prepare_table_runtime_command(command):
             raise ValueError("Missing table mode")
         mode = parse_table_mode(args[index + 1])
         del args[index : index + 2]
-    if not mode and not reference_skip and not flash_patch:
+    if not mode and not reference_skip and not flash_patch and not math_compat:
         return args
     if not args:
         raise ValueError("Missing engine command")
 
     executable = Path(shutil.which(args[0]) or args[0])
+    python_flags = []
     if executable.stem.lower() in ("python", "python3", "python3.12", "python3.11"):
         module_index = args.index("-m") if "-m" in args else -1
         if (
@@ -111,6 +125,7 @@ def prepare_table_runtime_command(command):
             or args[module_index + 1] != "pdf2zh_next"
         ):
             raise ValueError("Table modes require a pdf2zh_next Python invocation")
+        python_flags = [flag for flag in args[1:module_index] if flag != "-u"]
         engine_args = args[module_index + 2 :]
         python = executable
     else:
@@ -127,9 +142,10 @@ def prepare_table_runtime_command(command):
         engine_args = args[1:]
     runner = Path(__file__).with_name("table_runner.py")
     return [
-        str(python), "-u", str(runner), mode or "none",
+        str(python), *python_flags, "-u", str(runner), mode or "none",
         *([REFERENCE_FLAG] if reference_skip else []),
         *([FLASH_PATCH_FLAG] if flash_patch else []),
+        *([MATH_FLAG] if math_compat else []),
         *engine_args,
     ]
 

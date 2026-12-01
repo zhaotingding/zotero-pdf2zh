@@ -8,6 +8,7 @@ export interface LLMServiceConfig {
 export interface LLMApiData {
     key: string;
     service: string;
+    apiType?: "openai-compatible";
     apiKey: string;
     apiUrl: string;
     model: string;
@@ -121,12 +122,18 @@ export function createLLMApiFromFormData(formData: any): LLMApiData {
     return {
         key: formData.key || "",
         service: formData.service || formData.serviceselect || "",
+        apiType: formData.apiType,
         apiKey: formData.apiKey || "",
         apiUrl: formData.apiUrl || "",
         model: formData.model || formData.modelselect || "",
         activate: formData.activate !== undefined ? formData.activate : false,
         extraData: formData.extraData || {},
     };
+}
+
+// 虚拟表格会将单元格文字也用作整行的无障碍名称。只给视图传入掩码。
+export function displayApiKey(value: string): string {
+    return value ? "••••" + (value.length > 8 ? value.slice(-4) : "") : "";
 }
 
 // 格式化 extraData 为显示字符串
@@ -143,6 +150,14 @@ export function formatExtraDataForDisplay(
     const pairs: string[] = [];
     for (const [key, value] of Object.entries(extraData)) {
         if (key && key.trim()) {
+            if (
+                /(?:api[_-]?key|(?:^|[_-])token$|access[_-]?token|secret|password|authorization)/i.test(
+                    key,
+                )
+            ) {
+                pairs.push(`${key}=${displayApiKey(String(value ?? ""))}`);
+                continue;
+            }
             // 截断长值以保持表格整洁
             const displayValue =
                 String(value || "").length > 10

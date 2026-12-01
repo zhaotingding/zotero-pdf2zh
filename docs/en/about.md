@@ -27,7 +27,7 @@ This plugin perfectly preserves original formatting, supports multiple translati
 ## Project Links
 
 - [GitHub Repository](https://github.com/guaguastandup/zotero-pdf2zh)
-- [Plugin Download](https://github.com/guaguastandup/zotero-pdf2zh/releases)
+- [Plugin Download](https://github.com/zhaotingding/zotero-pdf2zh#readme)
 - [Issue Tracker](https://github.com/guaguastandup/zotero-pdf2zh/issues)
 
 ## Acknowledgments

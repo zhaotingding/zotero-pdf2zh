@@ -66,7 +66,7 @@ cd zotero-pdf2zh
 
 3. Add upstream repository:
 ```bash
-git remote add upstream https://github.com/guaguastandup/zotero-pdf2zh.git
+git remote add upstream https://github.com/zhaotingding/zotero-pdf2zh.git
 ```
 
 4. Create a new branch:

@@ -27,7 +27,7 @@ Zotero PDF2zh 是一个在 Zotero 中使用 PDF2zh 和 PDF2zh_next 进行 PDF �
 ## 项目链接
 
 - [GitHub 仓库](https://github.com/guaguastandup/zotero-pdf2zh)
-- [插件下载](https://github.com/guaguastandup/zotero-pdf2zh/releases)
+- [插件下载](https://github.com/zhaotingding/zotero-pdf2zh#readme)
 - [问题反馈](https://github.com/guaguastandup/zotero-pdf2zh/issues)
 
 ## 致谢

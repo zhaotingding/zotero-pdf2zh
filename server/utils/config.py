@@ -3,6 +3,10 @@
 # zotero-pdf2zh
 import json, toml
 import os
+from tempfile import TemporaryDirectory
+from contextlib import contextmanager
+from pathlib import Path
+from urllib.parse import urlsplit
 from utils.table_mode import parse_table_mode, validate_table_runtime
 
 from utils.config_map import (
@@ -27,6 +31,25 @@ _OPENAI_SEND_TEMPERATURE_ALIAS = 'openai_send_temperature'
 _OPENAI_SEND_TEMPERATURE_UPSTREAM = 'openai_send_temprature'
 
 
+def desktop_openai_key():
+    """仅未选择 OpenAI 档案的 Windows 桌面任务使用既有专用凭据。"""
+    import pywintypes
+    import win32cred
+
+    try:
+        entry = win32cred.CredRead("Zotero-PDF2zh/OpenAI", win32cred.CRED_TYPE_GENERIC)
+    except pywintypes.error as error:
+        if error.winerror != 1168:
+            raise
+    else:
+        key = entry["CredentialBlob"].decode("utf-16-le").strip()
+        if key:
+            return key
+    raise ValueError(
+        "请在 Zotero → PDF2zh → LLM API 配置管理中填写并激活 OpenAI 档案。"
+    )
+
+
 def _normalize_openai_send_temperature_key(values):
     """Map this project's old spelling to pdf2zh_next's compatibility key."""
     if not isinstance(values, dict):
@@ -43,11 +66,8 @@ def _normalize_openai_send_temperature_key(values):
 
 def _safe_log_value(key, value):
     name = str(key or '').lower()
-    if any(token in name for token in ('key', 'token', 'secret', 'password', 'auth')):
-        raw = str(value or '')
-        if not raw:
-            return ''
-        return ('*' * 8 + raw[-4:]) if len(raw) > 4 else ('*' * len(raw))
+    if any(token in name for token in ('key', 'token', 'secret', 'password', 'auth', 'url', 'endpoint')):
+        return '已设置' if value else ''
     return value
 
 
@@ -61,8 +81,14 @@ _TRUE_VALUES = {'true', '1', 'yes', 'on'}
 _FALSE_VALUES = {'false', '0', 'no', 'off'}
 
 
-def resolve_pdf2zh_next_service(service):
+def resolve_pdf2zh_next_service(service, api_type=None):
+    if api_type == "openai-compatible":
+        return "openaicompatible"
     return pdf2zh_next_service_aliases.get(service, service)
+
+
+def resolve_pdf2zh_service(service, api_type=None):
+    return "openailiked" if api_type == "openai-compatible" else service
 
 
 _CLEARED_PLACEHOLDERS = {'', 'null', 'none'}
@@ -266,6 +292,9 @@ class Config:
         self.disable_rich_text_translate = stringToBoolean(request_data.get('disableRichTextTranslate', False))
         self.translate_table_text = stringToBoolean(request_data.get('translateTableText', False))
         self.skip_references = stringToBoolean(request_data.get('skipReferences', False)) and self.engine == pdf2zh_next
+        extra = (request_data.get('llm_api') or {}).get('extraData') or {}
+        requested_math = request_data.get('mathCompatibility', extra.get('mathCompatibility', False) if isinstance(extra, dict) else False)
+        self.math_compatibility = stringToBoolean(requested_math) and self.engine == pdf2zh_next
         self.table_mode = parse_table_mode(request_data.get('tableMode'))
         validate_table_runtime(self.table_mode, engine=self.engine)
         if self.table_mode is not None:
@@ -273,8 +302,43 @@ class Config:
         self.ignore_cache = stringToBoolean(request_data.get('ignoreCache', False))
         self.only_include_translated_page = stringToBoolean(request_data.get('onlyIncludeTranslatedPage', False))
 
+        raw_api = request_data.get('llm_api') or {}
+        if not isinstance(raw_api, dict):
+            raise ValueError("LLM API 配置必须是对象。")
+        raw_api = dict(raw_api)
+        for field in (() if self.engine == wenyi else ('apiKey', 'apiUrl', 'model')):
+            if raw_api.get(field) is None:
+                raw_api[field] = ''
+            if not isinstance(raw_api[field], str):
+                raise ValueError(f"LLM API 的 {field} 必须是文本。")
+        self.api_type = raw_api.get('apiType')
+        if self.api_type not in (None, '', 'openai-compatible'):
+            raise ValueError("不支持的 LLM API 接口类型。")
+        self.replace_api_config = raw_api.get('configMode') == 'replace'
+        self.engine_service = (
+            resolve_pdf2zh_service(self.service, self.api_type)
+            if self.engine == pdf2zh else
+            resolve_pdf2zh_next_service(self.service, self.api_type)
+        )
+        if self.api_type == 'openai-compatible':
+            if self.engine == wenyi:
+                raise ValueError("Wenyi 使用 DeepSeek 配置。")
+            if not self.replace_api_config:
+                raise ValueError("自定义服务需要完整配置，请更新插件并重新保存服务。")
+            url = urlsplit(str(raw_api.get('apiUrl') or '').strip())
+            if url.scheme not in ('http', 'https') or not url.hostname or url.username or url.password:
+                raise ValueError("请为自定义服务填写有效的 HTTP(S) API URL。")
+            if not str(raw_api.get('model') or '').strip():
+                raise ValueError("请为自定义服务填写模型名称。")
+        known = pdf2zh_config_map if self.engine == pdf2zh else pdf2zh_next_config_map
+        if self.engine != wenyi and self.engine_service not in {*known, 'bing', 'google', 'argos'}:
+            raise ValueError("未知的翻译服务，请在插件中将自定义服务保存为 OpenAI-compatible 接口。")
         print("\n🔍 Config without llm_api: ", self.__dict__)
 
+        self.has_api_profile = self.replace_api_config or any(
+            raw_api.get(field) for field in ("service", "apiKey", "apiUrl", "model", "extraData")
+        )
+        self.profile_service = raw_api.get("service", "")
         if self.engine == wenyi:
             # Keep the key in request memory only; ignore all provider overrides.
             self.llm_api = {
@@ -283,11 +347,11 @@ class Config:
             }
         else:
             self.llm_api = {
-                'apiKey': request_data.get('llm_api', {}).get('apiKey', ''),
-                'apiUrl': request_data.get('llm_api', {}).get('apiUrl', ''),
-                'model': request_data.get('llm_api', {}).get('model', ''),
-                'threadnum': request_data.get('llm_api', {}).get('threadNum', self.thread_num), # TODO, 为每个服务单独配置线程数, 暂时不实现
-                'extraData': request_data.get('llm_api', {}).get('extraData', {})
+                'apiKey': raw_api.get('apiKey', ''),
+                'apiUrl': raw_api.get('apiUrl', ''),
+                'model': raw_api.get('model', ''),
+                'threadnum': raw_api.get('threadNum', self.thread_num), # TODO, 为每个服务单独配置线程数, 暂时不实现
+                'extraData': dict(raw_api.get('extraData') or {})
             }
         # 面向用户的提示（会随任务信息返回给插件展示）
         self.warnings = []
@@ -295,17 +359,17 @@ class Config:
     def detect_saved_credential_reuse(self, config_file):
         """插件没有下发 API Key、但磁盘上仍保存着该服务的 Key 时给出警告。
 
-        update_config_file() 会有意保留请求里缺省的字段（避免插件发局部配置时
-        覆盖用户手改的 config.toml），副作用是：用户在插件里删掉 Key 之后，
+        旧客户端的局部请求会保留缺省的字段，新客户端的 replace 请求不会复用。
+        对于旧客户端，用户在插件里删掉 Key 之后，
         服务器仍会静默用磁盘上的旧 Key 去请求付费 API。这里把"实际复用了哪份
         凭据"明确告知用户，而不是让它看起来像免费服务。
         """
-        if self.llm_api.get('apiKey'):
+        if self.desktop_fallback or self.replace_api_config or self.llm_api.get('apiKey'):
             return None
         if not config_file or not os.path.exists(config_file):
             return None
 
-        service = self.service
+        service = self.engine_service
         if self.engine == pdf2zh:
             config_map = pdf2zh_config_map.get(service, {})
             mapped_key = config_map.get('apiKey')
@@ -347,16 +411,128 @@ class Config:
 
         warning = (
             f'未收到插件下发的 {service} API Key，本次翻译将复用配置文件中已保存的密钥 '
-            f'({_safe_log_value("apiKey", saved_key)})，会产生费用。'
+            f'({"********" + saved_key[-4:] if len(saved_key) > 4 else "****"})，会产生费用。'
             f'如需停用，请在插件「LLM API 配置管理」中配置该服务，或修改 {config_file}。'
         )
         self.warnings.append(warning)
-        print(f'⚠️ {warning}')
+        print(f'⚠️ {service} 将复用磁盘中已保存的凭据。')
         return warning
 
-    def update_config_file(self, config_file):
-        service = self.service
+    def runtime_config_file(self, source_file):
+        return self.task_config(source_file)
+
+
+    @property
+    def desktop_fallback(self):
+        return (
+            not self.has_api_profile
+            and self.service == "openai"
+            and os.environ.get("ZOTERO_PDF2ZH_DESKTOP") == "1"
+        )
+
+    def _profile_defaults(self, current, mapping, service):
+        if not (self.has_api_profile or self.desktop_fallback):
+            return current
+        if self.profile_service and self.profile_service != self.service and resolve_pdf2zh_next_service(
+            self.profile_service
+        ) != resolve_pdf2zh_next_service(service):
+            raise ValueError(
+                "所选翻译服务与激活的 Zotero API 档案不一致，请重新选择档案。"
+            )
+        if self.has_api_profile and self.api_type != "openai-compatible" and service in (
+            "openai",
+            "openailiked",
+            "openaicompatible",
+        ):
+            if (self.llm_api["apiKey"] or "").strip() in ("", "null"):
+                raise ValueError(
+                    "当前激活的 Zotero API 档案缺少 API Key，请在设置中补填。"
+                )
+            if service != "openai" and not (self.llm_api["apiUrl"] or "").strip():
+                raise ValueError(
+                    "当前激活的兼容 API 档案缺少 Base URL，请在设置中补填。"
+                )
+
+        if self.replace_api_config:
+            return {}
+
+        # 整个服务区段从随仓库的默认值重建，清空上一档案的地址、凭据及可选参数。
+        templates = Path(__file__).resolve().parents[1] / "config"
+        if self.engine == pdf2zh_next:
+            detail = toml.load(templates / "config.toml.example").get(
+                f"{service}_detail", {}
+            )
+        else:
+            data = json.loads(
+                (templates / "config.json.example").read_text(encoding="utf-8")
+            )
+            detail = next(
+                (row["envs"] for row in data["translators"] if row["name"] == service),
+                {},
+            )
+        if self.desktop_fallback:
+            # 官方地址取自引擎默认值。仅复用已配置的模型，不把备用 Key 与旧网关配对。
+            detail[mapping["apiKey"]] = desktop_openai_key()
+            if current.get(mapping["model"]) not in (None, "", "null"):
+                detail[mapping["model"]] = current[mapping["model"]]
+            print(
+                "API 配置来源：未选择 OpenAI 档案，使用 Windows 专用凭据和官方默认地址。"
+            )
+        else:
+            print(f"API 配置来源：本次任务在 Zotero 激活的 {service} 档案。")
+        return {key: value for key, value in detail.items() if not (isinstance(value, str) and _is_cleared_value(value))}
+
+    def engine_environment(self, environment):
+        """引擎和 SDK 的环境设置优先于配置文件，只移除与本任务 API 档案有关的覆盖项。"""
+        if not (self.has_api_profile or self.desktop_fallback):
+            return environment
+        service = self.engine_service
+        mappings = (
+            pdf2zh_next_config_map if self.engine == pdf2zh_next else pdf2zh_config_map
+        )
+        mapping = mappings.get(service, {})
+        fields = {mapping[k] for k in ("apiKey", "apiUrl", "model") if k in mapping}
+        fields.update(mapping.get("extraData", ()))
+        fields.update(self.llm_api["extraData"])
+        prefix = "PDF2ZH_" if self.engine == pdf2zh_next else ""
+        blocked = {prefix + key.upper() for key in fields}
+        if service in (
+            "openai",
+            "openailiked",
+            "openaicompatible",
+            "azureopenai",
+            "azure-openai",
+        ):
+            blocked.update(
+                (
+                    "OPENAI_API_KEY",
+                    "OPENAI_ADMIN_KEY",
+                    "OPENAI_BASE_URL",
+                    "OPENAI_ORG_ID",
+                    "OPENAI_PROJECT_ID",
+                    "OPENAI_CUSTOM_HEADERS",
+                    "PDF2ZH_OPENAI_SEND_TEMPERATURE",
+                )
+            )
+        return {
+            name: value
+            for name, value in environment.items()
+            if name.upper() not in blocked
+        }
+
+    @contextmanager
+    def task_config(self, base, *, work_dir=None):
+        # 已接受的任务独占配置直到引擎退出，成功和异常均清理；共享文件保留服务器设置。
+        with TemporaryDirectory(prefix=".pdf2zh-api-", dir=work_dir) as directory:
+            path = Path(directory) / Path(base).name
+            self.update_config_file(base, output_file=path)
+            yield str(path)
+
+    def update_config_file(self, config_file, *, output_file=None):
+        service = self.engine_service
         engine = self.engine
+        private_snapshot = output_file is not None
+        output_file = output_file or config_file
         if engine == pdf2zh:
             # 更新llm api config
             config_map = pdf2zh_config_map.get(service, {})
@@ -364,6 +540,10 @@ class Config:
                 old_config = json.load(f)
 
             new_config = old_config.copy()
+            if self.replace_api_config:
+                for entry in new_config.get('translators', []):
+                    if entry.get('name') == service:
+                        entry['envs'] = {}
 
             # 更新字体
             if os.path.exists(self.font_file):
@@ -372,7 +552,7 @@ class Config:
 
             if not config_map:
                 # Font configuration is independent of translator credentials.
-                with open(config_file, 'w', encoding='utf-8') as f:
+                with open(output_file, 'w', encoding='utf-8') as f:
                     json.dump(new_config, f, indent=4, ensure_ascii=False)
                 return
 
@@ -391,6 +571,7 @@ class Config:
                 if not isinstance(translator.get('envs'), dict): 
                     translator['envs'] = {}
 
+            translator['envs'] = self._profile_defaults(translator['envs'], config_map, service)
             translator_keys = []
             if 'extraData' in config_map:
                 for key in config_map['extraData']:
@@ -402,20 +583,20 @@ class Config:
                 if key in self.llm_api and key in config_map:
                     value = self.llm_api[key]
                     mapped_key = config_map[key]
-                    if value not in (None, "", [], {}):  # 跳过空值
+                    if self.replace_api_config or value not in (None, "", [], {}):
                         translator['envs'][mapped_key] = value
                         translator_keys.append(mapped_key)
-                        if key == "apiKey":
-                            print(f"✏️ 更新 {key}: {mapped_key} = {'*' * 8 + value[-4:] if len(value) > 4 else '*' * len(value)}")
-                        else:
-                            print(f"✏️ 更新 {key}: {mapped_key} = {value}") 
+                        print(f"✏️ 更新 {key}: {mapped_key} = {_safe_log_value(key, value)}")
                     else:
                         translator_keys.append(mapped_key)
                         print(f"✏️ 跳过 {key}: {mapped_key} = {value} (empty or null)")
 
             # 将用户设置的extraData也进行映射, 如果存在映射关系, 则更新
             if 'extraData' in self.llm_api and isinstance(self.llm_api['extraData'], dict):
+                identity_fields = {config_map[k] for k in keys if k in config_map}
                 for key, value in self.llm_api['extraData'].items():
+                    if key in identity_fields or key == 'mathCompatibility':
+                        continue
                     if value not in (None, "", [], {}):
                         translator['envs'][key] = value
                         translator_keys.append(key)
@@ -429,19 +610,29 @@ class Config:
                     del translator['envs'][key]
                     print(f"✏️ 删除旧 {key}")
 
-            with open(config_file, 'w', encoding='utf-8') as f:
+            with open(output_file, 'w', encoding='utf-8') as f:
                 json.dump(new_config, f, indent=4, ensure_ascii=False)
-                print(f"✏️ 更新 config file: {config_file}")
+                print(f"✏️ 更新 config file: {output_file}")
             
         elif engine == pdf2zh_next: # toml文件, 格式参考server/config/config.toml.example
             service = resolve_pdf2zh_next_service(service)
             config_map = pdf2zh_next_config_map.get(service, {})
-            if not config_map:
-                print(f"✏️ No config_map found for service: {service}, 如果是新的服务, 请联系开发者更新config_map")
-                return
-
             with open(config_file, 'r', encoding='utf-8') as f:
                 old_config = toml.load(f)
+            # 每次生成独立快照；同一任务重试时也保留用户指定的并发数。
+            old_config.setdefault('translation', {})['pool_max_workers'] = self.pool_size or 'null'
+            old_config.setdefault('pdf', {})['only_include_translated_page'] = self.only_include_translated_page
+            old_config['pdf']['translate_table_text'] = self.translate_table_text
+            if not config_map:
+                # 免费引擎等没有 API 区段，仍给本次 CLI 提供完整的配置文件。
+                with open(output_file, 'w', encoding='utf-8') as f:
+                    toml.dump(old_config, f)
+                return
+            detail_key = f'{service}_detail'
+            old_config[detail_key] = self._profile_defaults(old_config.get(detail_key, {}), config_map, service)
+
+            if self.replace_api_config:
+                old_config[f'{service}_detail'] = {}
 
             if service == 'openai':
                 validate_openai_none(self.llm_api, old_config)
@@ -483,24 +674,14 @@ class Config:
 
             new_config = old_config.copy() # 我们假设config.toml文件的格式没有问题
 
-            # Keep request-scoped pdf2zh_next options in config.toml so they work
-            # even when there is no dedicated CLI wiring in server.py.
-            translation_config = new_config.setdefault('translation', {})
-            translation_config['pool_max_workers'] = self.pool_size if self.pool_size > 0 else 'null'
-            pdf_config = new_config.setdefault('pdf', {})
-            pdf_config['only_include_translated_page'] = self.only_include_translated_page
-            pdf_config['translate_table_text'] = self.translate_table_text
-
-            translator = None 
-            if f'{service}_detail' in new_config:
-                translator = new_config[f'{service}_detail']
-            else:
-                print(f"✏️ 服务 '{service}' 在先前配置中不存在, 创建新配置")
-                translator = {}
-                new_config[f'{service}_detail'] = translator
+            translator = new_config[detail_key]
 
             if service == 'deepseek':
                 remove_stale_thinking_fields(translator, effective_deepseek_model)
+                if self.llm_api['extraData'].get('deepseek_thinking_mode') != 'enabled':
+                    # An effort saved by the previous request must not survive
+                    # disabling thinking (or switching to a non-V4 model).
+                    translator.pop('deepseek_reasoning_effort', None)
             elif service == 'openai':
                 # Older zotero-pdf2zh releases exposed the correctly spelled
                 # key, while pdf2zh_next intentionally retains the historical
@@ -521,20 +702,20 @@ class Config:
                 if key in self.llm_api and key in config_map:
                     value = self.llm_api[key]
                     mapped_key = config_map[key]
-                    if value not in (None, "", [], {}):
+                    if self.replace_api_config or value not in (None, "", [], {}):
                         translator[mapped_key] = value
                         translator_keys.append(mapped_key)
-                        if key == "apiKey":
-                            print(f"✏️ 更新 {key}: {mapped_key} = {'*' * 8 + value[-4:] if len(value) > 4 else '*' * len(value)}")
-                        else:
-                            print(f"✏️ 更新 {key}: {mapped_key} = {value}") 
+                        print(f"✏️ 更新 {key}: {mapped_key} = {_safe_log_value(key, value)}")
                     else:
                         translator_keys.append(mapped_key)
                         print(f"✏️ 跳过 {key}: {mapped_key} = {value} (empty or null)")
             
             # 将用户设置的extraData也进行映射, 如果存在映射关系, 则更新
             if 'extraData' in self.llm_api and isinstance(self.llm_api['extraData'], dict):
+                identity_fields = {config_map[k] for k in keys if k in config_map}
                 for key, value in self.llm_api['extraData'].items():
+                    if key in identity_fields or key == 'mathCompatibility':
+                        continue
                     coerced = coerce_pdf2zh_next_extra_value(key, value)
                     if coerced not in (None, "", [], {}):
                         translator[key] = coerced
@@ -550,12 +731,17 @@ class Config:
                     del translator[key]
                     print(f"✏️ 删除旧 {key}")
 
-            with open(config_file, 'w', encoding='utf-8') as f:
-                toml.dump(new_config, f)
-                print(f"✏️ 更新 config file: {config_file}")
+            if private_snapshot and service == 'openai' and (self.has_api_profile or self.desktop_fallback):
+                # The SDK also merges its user defaults. Explicit nulls in a private snapshot
+                # prevent an empty URL or removed option from resurrecting a previous account.
+                template = Path(__file__).resolve().parents[1] / 'config/config.toml.example'
+                for name, default in toml.load(template)['openai_detail'].items():
+                    if name not in translator or (name == 'openai_base_url' and not translator[name]):
+                        translator[name] = default
 
-            # server.py in older releases uses a legacy singular pool flag.
-            # The worker count is already persisted above, so suppress that CLI path.
-            self.pool_size = 0
+            with open(output_file, 'w', encoding='utf-8') as f:
+                toml.dump(new_config, f)
+                print(f"✏️ 更新 config file: {output_file}")
+
         else:
             print(f"✏️ 不支持的引擎类型: {engine}")

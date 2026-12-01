@@ -2,6 +2,7 @@ name: Windows Environment CI
 
 on:
     push:
+        branches: [main]
     pull_request:
 
 permissions:
@@ -9,6 +10,8 @@ permissions:
 
 jobs:
     windows-conda-paths:
+        env:
+            PYTHONUTF8: "1"
         runs-on: windows-latest
         steps:
             - name: Checkout
@@ -21,7 +24,13 @@ jobs:
 
             - name: Install Server validation deps
               shell: pwsh
-              run: python -m pip install --disable-pip-version-check -r server/requirements.txt pydantic "bitstring==4.4.0"
+              run: |
+                  $requirements = Join-Path $env:RUNNER_TEMP 'pdf2zh-next-requirements.txt'
+                  $baseline = (Get-Content -Raw -Encoding utf8 server/config/venv.json.example | ConvertFrom-Json).pdf2zh_next.uv.packages
+                  $baseline | Set-Content -LiteralPath $requirements -Encoding utf8NoBOM
+                  python -m pip install --disable-pip-version-check -r server/requirements.txt -r $requirements "bitstring==4.4.0"
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                  python -m pip check
 
             - name: Test Windows uv and Conda layouts
               shell: pwsh

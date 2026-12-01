@@ -11,7 +11,7 @@
 
 Zoteroで[PDF2zh](https://github.com/Byaidu/PDFMathTranslate)と[PDF2zh_next](https://github.com/PDFMathTranslate/PDFMathTranslate-next)を使用してPDF翻訳を行う
 
-バージョン v4.0.0 | [旧バージョン v2.4.3](./2.4.3%20version/README.md)
+バージョン v4.0.0 | [旧バージョン v2.4.3](https://github.com/guaguastandup/zotero-pdf2zh/tree/archive/v2.4.3/2.4.3%20version)
 
 **📝 利用可能な言語:** [English](README.en.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Italiano](README.it.md) | [Français](README.fr.md)
 
@@ -78,7 +78,7 @@ conda --version
 mkdir zotero-pdf2zh && cd zotero-pdf2zh
 
 # 2. serverフォルダをダウンロードして展開
-wget https://raw.githubusercontent.com/guaguastandup/zotero-pdf2zh/refs/heads/main/server.zip
+wget https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/refs/heads/main/server.zip
 unzip server.zip
 
 # 3. serverフォルダに入る
@@ -139,7 +139,7 @@ python server.py --env_tool=conda
 - Pythonバージョン：3.12
 - 自動インストール依存関係：有効
 - 自動更新チェック：有効
-- 更新ソース：gitee
+  - `--update_source=github` · https://github.com/zhaotingding/zotero-pdf2zh/tree/main
 - ポート番号：8890
 - ミラーソース：中科大
 
@@ -150,13 +150,13 @@ python server.py --env_tool=conda
 | 基本起動 | デフォルト設定 | `python server.py` |
 | `--port` | ポート番号を変更 | `python server.py --port=9999` |
 | `--check_update` | 自動更新チェック | `python server.py --check_update=False` |
-| `--update_source` | 更新ソース選択 | `python server.py --update_source="github"` |
+| `--update_source` | `github` | This fork’s main branch |
 | `--enable_mirror` | ミラー加速 | `python server.py --enable_mirror=False` |
 | `--mirror_source` | カスタムミラーソース | `python server.py --mirror_source="URL"` |
 | `--enable_winexe` | Windows exeモード | `python server.py --enable_winexe=True --winexe_path='PATH'` |
 
 ::: tip 注意
-- update_source の選択肢：`github` / `gitee`（デフォルト）
+- `--update_source=github` · zhaotingding/zotero-pdf2zh
 - mirror_source デフォルト：中科大ミラー
 :::
 
@@ -164,11 +164,11 @@ python server.py --env_tool=conda
 
 - uv方式を使用する場合、インストール後にserverフォルダを移動したり名前を変更したりしないでください（仮想環境パスに影響します）。
 - conda方式を使用する場合、仮想環境はcondaのenvsディレクトリに保存されるため、serverフォルダを安全に移動できます。
-- 起動時の更新チェックが失敗した場合は、ネットワーク状況に応じて更新ソースを切り替えてください：`python server.py --update_source="gitee"` または `python server.py --update_source="github"`
+  - `--update_source=github` · https://github.com/zhaotingding/zotero-pdf2zh/tree/main
 
 ## ステップ4: プラグインをダウンロードしてインストール
 
-v4.0.0 [ダウンロード](https://github.com/guaguastandup/zotero-pdf2zh/releases/download/v4.0.0/zotero-pdf-2-zh.xpi)
+v4.0.0 [ダウンロード](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/zotero-pdf-2-zh-v4.1.8.xpi)
 
 Zoteroで「ツール→プラグイン」を開き、xpiファイルをドラッグしてインストールします。必要に応じてZoteroを再起動してください。
 

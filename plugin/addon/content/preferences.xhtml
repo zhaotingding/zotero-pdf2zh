@@ -7,7 +7,12 @@
     #zotero-prefpane-__addonRef__-llmapi-table-container { height: 100%; width:
     100%; } .action-button { min-width:auto; height:24px;
     -moz-context-properties: fill, fill-opacity; fill: currentColor; }
-    .action-button .button-text { display: none; }
+    .action-button .button-text { display: none; } /*
+    选项下方的灰色说明文字(缩进到复选框文字列) */ .pref-note { margin: 0 0 6px
+    22px; color: var(--fill-secondary, #666); font-size: 12px; line-height: 1.5;
+    } /* 术语表文件名: 占满按钮右侧, 过长时省略号截断 */ .glossary-file-name {
+    flex: 1 1 auto; margin: 0 8px; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; }
 </html:style>
 
 <groupbox
@@ -34,6 +39,26 @@
             >
                 检查连接
             </html:button>
+        </hbox>
+        <hbox
+            id="zotero-prefpane-__addonRef__-localServiceRow"
+            align="center"
+            hidden="true"
+        >
+            <html:label
+                data-l10n-id="pref-local-server"
+                for="zotero-prefpane-__addonRef__-localServicePath"
+            />
+            <html:input
+                id="zotero-prefpane-__addonRef__-localServicePath"
+                type="text"
+                readonly="readonly"
+                style="width: 230px"
+            />
+            <html:button
+                id="zotero-prefpane-__addonRef__-selectLocalService"
+                data-l10n-id="pref-select-local-server"
+            />
         </hbox>
         <!-- 设置翻译的目标语言和源语言 -->
         <hbox align="center" flex="1">
@@ -482,6 +507,31 @@
                 />
             </hbox>
         </hbox>
+        <vbox>
+            <hbox align="center">
+                <button
+                    id="zotero-prefpane-__addonRef__-glossaryFile"
+                    data-l10n-id="pref-glossary-file-choose"
+                />
+                <button
+                    id="zotero-prefpane-__addonRef__-glossaryFile-clear"
+                    data-l10n-id="pref-glossary-file-clear"
+                />
+                <button
+                    id="zotero-prefpane-__addonRef__-glossaryFile-template"
+                    data-l10n-id="pref-glossary-file-template"
+                />
+                <html:span
+                    id="zotero-prefpane-__addonRef__-glossaryFile-name"
+                    class="glossary-file-name"
+                />
+            </hbox>
+            <description
+                data-l10n-id="pref-glossary-file-help"
+                class="pref-note"
+                style="margin-left: 0"
+            />
+        </vbox>
         <hbox align="left" flex="1">
             <hbox align="center" flex="1">
                 <checkbox
@@ -517,14 +567,24 @@
             </hbox>
             <hbox align="center" flex="1">
                 <checkbox
-                    id="zotero-prefpane-__addonRef__-enhanceCompatibility"
-                    preference="extensions.zotero.__addonRef__.enhanceCompatibility"
+                    id="zotero-prefpane-__addonRef__-mathCompatibility"
+                    preference="extensions.zotero.__addonRef__.mathCompatibility"
                 />
                 <html:label
-                    data-l10n-id="pref-enhanceCompatibility"
-                    for="zotero-prefpane-__addonRef__-enhanceCompatibility"
+                    data-l10n-id="pref-mathCompatibility"
+                    for="zotero-prefpane-__addonRef__-mathCompatibility"
                 />
             </hbox>
+        </hbox>
+        <hbox align="center" flex="1">
+            <checkbox
+                id="zotero-prefpane-__addonRef__-enhanceCompatibility"
+                preference="extensions.zotero.__addonRef__.enhanceCompatibility"
+            />
+            <html:label
+                data-l10n-id="pref-enhanceCompatibility"
+                for="zotero-prefpane-__addonRef__-enhanceCompatibility"
+            />
         </hbox>
         <hbox align="center" flex="1">
             <hbox align="center" flex="1">
@@ -537,26 +597,30 @@
                     for="zotero-prefpane-__addonRef__-disableRichTextTranslate"
                 />
             </hbox>
-            <hbox align="center" flex="1">
-                <checkbox
-                    id="zotero-prefpane-__addonRef__-translateTableText"
-                    preference="extensions.zotero.__addonRef__.translateTableText"
-                />
-                <html:label
-                    data-l10n-id="pref-translateTableText"
-                    for="zotero-prefpane-__addonRef__-translateTableText"
-                />
-                <checkbox
-                    id="zotero-prefpane-__addonRef__-prettierTables"
-                    class="pdf2x-config"
-                    preference="extensions.zotero.__addonRef__.prettierTables"
-                />
-                <html:label
-                    class="pdf2x-config"
-                    data-l10n-id="pref-prettierTables"
-                    for="zotero-prefpane-__addonRef__-prettierTables"
-                />
-            </hbox>
+            <vbox flex="1">
+                <hbox align="center">
+                    <checkbox
+                        id="zotero-prefpane-__addonRef__-translateTableText"
+                        preference="extensions.zotero.__addonRef__.translateTableText"
+                    />
+                    <html:label
+                        data-l10n-id="pref-translateTableText"
+                        for="zotero-prefpane-__addonRef__-translateTableText"
+                    />
+                </hbox>
+                <hbox align="center">
+                    <checkbox
+                        id="zotero-prefpane-__addonRef__-prettierTables"
+                        class="pdf2x-config"
+                        preference="extensions.zotero.__addonRef__.prettierTables"
+                    />
+                    <html:label
+                        class="pdf2x-config"
+                        data-l10n-id="pref-prettierTables"
+                        for="zotero-prefpane-__addonRef__-prettierTables"
+                    />
+                </hbox>
+            </vbox>
         </hbox>
         <hbox align="center" flex="1">
             <checkbox
@@ -621,8 +685,8 @@
                 />
             </html:select>
         </hbox>
-        <hbox align="center" flex="1">
-            <hbox align="center" flex="1">
+        <vbox>
+            <hbox align="center">
                 <checkbox
                     id="zotero-prefpane-__addonRef__-wenyi-book_understanding"
                 />
@@ -631,7 +695,13 @@
                     data-l10n-id="pref-wenyi-book-understanding"
                 />
             </hbox>
-            <hbox align="center" flex="1">
+            <html:p
+                class="pref-note"
+                data-l10n-id="pref-wenyi-book-understanding-description"
+            />
+        </vbox>
+        <vbox>
+            <hbox align="center">
                 <checkbox
                     id="zotero-prefpane-__addonRef__-wenyi-translation_mode"
                 />
@@ -640,32 +710,52 @@
                     data-l10n-id="pref-wenyi-translation-mode"
                 />
             </hbox>
-        </hbox>
-        <hbox align="center" flex="1">
-            <hbox align="center" flex="1">
+            <html:p
+                class="pref-note"
+                data-l10n-id="pref-wenyi-translation-mode-description"
+            />
+        </vbox>
+        <vbox>
+            <hbox align="center">
                 <checkbox id="zotero-prefpane-__addonRef__-wenyi-polish" />
                 <html:label
                     for="zotero-prefpane-__addonRef__-wenyi-polish"
                     data-l10n-id="pref-wenyi-polish"
                 />
             </hbox>
-            <hbox align="center" flex="1">
+            <html:p
+                class="pref-note"
+                data-l10n-id="pref-wenyi-polish-description"
+            />
+        </vbox>
+        <vbox>
+            <hbox align="center">
                 <checkbox id="zotero-prefpane-__addonRef__-wenyi-review" />
                 <html:label
                     for="zotero-prefpane-__addonRef__-wenyi-review"
                     data-l10n-id="pref-wenyi-review"
                 />
             </hbox>
-        </hbox>
-        <hbox align="center">
-            <checkbox
-                id="zotero-prefpane-__addonRef__-wenyi-annotation_alignment"
+            <html:p
+                class="pref-note"
+                data-l10n-id="pref-wenyi-review-description"
             />
-            <html:label
-                for="zotero-prefpane-__addonRef__-wenyi-annotation_alignment"
-                data-l10n-id="pref-wenyi-annotation-alignment"
+        </vbox>
+        <vbox>
+            <hbox align="center">
+                <checkbox
+                    id="zotero-prefpane-__addonRef__-wenyi-annotation_alignment"
+                />
+                <html:label
+                    for="zotero-prefpane-__addonRef__-wenyi-annotation_alignment"
+                    data-l10n-id="pref-wenyi-annotation-alignment"
+                />
+            </hbox>
+            <html:p
+                class="pref-note"
+                data-l10n-id="pref-wenyi-annotation-alignment-description"
             />
-        </hbox>
+        </vbox>
     </vbox>
 
     <vbox class="wenyi-config" style="display: none" flex="1">
@@ -904,12 +994,10 @@
 
     <vbox>
         <html:h2>注意事项</html:h2>
+        <html:p data-l10n-id="pref-server-startup-note" />
         <p align="center">
-            🌷 翻译前请先启动 Server 并保持终端开启；插件与 Server 请一起更新。
-        </p>
-        <p align="center">
-            🌷 主页: github.com/guaguastandup/zotero-pdf2zh (Gitee 同名镜像) |
-            文档: zotero-pdf2zh.github.io
+            🌷 主页: github.com/zhaotingding/zotero-pdf2zh | 文档:
+            zotero-pdf2zh.github.io
         </p>
         <p align="center">
             🌷 本插件免费开源, 请勿在任何渠道付费购买; QQ

@@ -10,6 +10,11 @@ on:
             - "server/utils/table_runtime.py"
             - "server/tests/test_deepseek_flash_patch.py"
             - ".github/workflows/deepseek-flash-hook-ci.yml"
+            - ".github/workflows/pdf2zh-legacy-cli-ci.yml"
+            - ".github/actions/legacy-cli-smoke/action.yml"
+            - "server/utils/pdf2zh_font_retry.py"
+            - "server/server.py"
+            - "server/tests/test_pdf2zh_font_retry.py"
 
 permissions:
     contents: read
@@ -19,8 +24,11 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                os: [ubuntu-latest, windows-latest, macos-latest]
-        runs-on: ${{ matrix.os }}
+                os: [ubuntu-latest, windows-latest, macos-arm64]
+        timeout-minutes: 25
+        # Both macOS pools use Apple Silicon and run both real-engine suites.
+        # Prefer 15; a second attempt can acquire 26 without changing the reviewed commit.
+        runs-on: ${{ matrix.os == 'macos-arm64' && (github.run_attempt == '2' && 'macos-26' || 'macos-15') || matrix.os }}
         steps:
             - uses: actions/checkout@v4
             - uses: actions/setup-python@v5
@@ -28,9 +36,14 @@ jobs:
                   python-version: "3.12"
             - name: Install real-engine config dependencies
               run: |
-                  python -m pip install --disable-pip-version-check "pydantic>=2.10,<3" toml packaging
-                  python -m pip install --disable-pip-version-check --no-deps "pdf2zh-next==2.9.0"
+                  python -m pip install --disable-pip-version-check "pdf2zh-next==2.9.0" toml packaging
+                  python -m pip check
             - name: Verify thinking controls without model API requests
               env:
                   PYTHONPATH: server
               run: python -m unittest discover -s server/tests -p 'test_deepseek_flash_patch.py'
+            # One hosted Apple Silicon runner verifies both actual engines.
+            # The composite action creates a fresh venv before installing the legacy CLI.
+            - name: Verify the released legacy CLI on this macOS runner
+              if: runner.os == 'macOS' && !cancelled()
+              uses: ./.github/actions/legacy-cli-smoke

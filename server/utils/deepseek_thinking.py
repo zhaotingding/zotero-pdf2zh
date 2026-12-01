@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -9,11 +8,16 @@ from typing import Any
 
 import toml
 
+from utils.environment_lifecycle import pdf2zh_next_prefix, python_for_invocation_prefix
+
 THINKING_MODE_FIELD = "deepseek_thinking_mode"
 REASONING_EFFORT_FIELD = "deepseek_reasoning_effort"
 THINKING_MODE_FLAG = "--deepseek-thinking-mode"
 REASONING_EFFORT_FLAG = "--deepseek-reasoning-effort"
 FLASH_PATCH_FLAG = "--zotero-deepseek-flash-patch"
+# low 等档位在 2.10.x 会被上游启动校验硬拒(API 本身三档全收); 该 flag 让
+# table_runner 子进程安装校验绕过补丁。flag 机制同 FLASH_PATCH_FLAG。
+EFFORT_PATCH_FLAG = "--zotero-deepseek-effort-patch"
 
 # DeepSeek 官方 reasoning effort 全集(https://api-docs.deepseek.com thinking_mode)。
 # 实测 pdf2zh-next 2.9.0: DeepSeekSettings.transform 对全部档位原样透传
@@ -51,15 +55,15 @@ def thinking_runtime_policy(mode: Any, supported: bool) -> str:
     """Decide how to handle a V4 request against the actual runtime.
 
     - ``pass-flags``: runtime understands thinking controls; send them explicitly
-    - ``strip-and-allow``: user did not enable thinking; old runtime can proceed
-    - ``block``: user enabled thinking but the runtime cannot honor it
+    - ``block``: runtime cannot honor the selected mode, including disabled
+
+    Omitting the controls is not equivalent to disabling thinking: DeepSeek
+    enables it by default. An old runtime must not silently change the choice.
     """
-    resolved = resolved_thinking_mode(mode)
+    resolved_thinking_mode(mode)
     if supported:
         return "pass-flags"
-    if resolved == "enabled":
-        return "block"
-    return "strip-and-allow"
+    return "block"
 
 
 def normalize_deepseek_extra_data(llm_api: dict, old_config: dict) -> str:
@@ -75,6 +79,10 @@ def normalize_deepseek_extra_data(llm_api: dict, old_config: dict) -> str:
         extra_data = {}
     else:
         extra_data = dict(extra_data)
+
+    # Older editors persisted a private consent marker. The saved mode now
+    # carries the user's choice; this marker is not an upstream setting.
+    extra_data.pop("deepseek_thinking_explicit_opt_in", None)
 
     configured_model = (
         old_config.get("deepseek_detail", {}).get("deepseek_model", "")
@@ -101,8 +109,8 @@ def normalize_deepseek_extra_data(llm_api: dict, old_config: dict) -> str:
 
     if mode == "enabled":
         effort = str(extra_data.get(REASONING_EFFORT_FIELD) or "high").strip().lower()
-        if effort not in {"low", "high", "max"}:
-            raise ValueError("DeepSeek reasoning effort 仅支持 low/high/max。")
+        if effort not in DEEPSEEK_EFFORT_VALUES:
+            raise ValueError("DeepSeek reasoning effort 不在支持的档位中。")
         extra_data[REASONING_EFFORT_FIELD] = effort
     else:
         extra_data.pop(REASONING_EFFORT_FIELD, None)
@@ -168,40 +176,6 @@ def _remove_option(cmd: list[str], flag: str) -> list[str]:
     return result
 
 
-def _invocation_prefix(final_cmd: list[str]) -> list[str]:
-    """Return the exact executable prefix used for this pdf2zh_next process."""
-    for index, value in enumerate(final_cmd):
-        if value == "-m" and index + 1 < len(final_cmd) and final_cmd[index + 1] == "pdf2zh_next":
-            return final_cmd[: index + 2]
-    return final_cmd[:1]
-
-
-def _python_for_invocation_prefix(invocation_prefix: list[str]) -> Path | None:
-    """Resolve the Python interpreter behind a normal pdf2zh_next launcher."""
-    if (
-        len(invocation_prefix) >= 3
-        and invocation_prefix[1] == "-m"
-        and invocation_prefix[2] == "pdf2zh_next"
-    ):
-        candidate = Path(invocation_prefix[0])
-        return candidate if candidate.exists() else None
-
-    raw = invocation_prefix[0] if invocation_prefix else ""
-    resolved = shutil.which(raw) or raw
-    if not resolved:
-        return None
-    executable = Path(resolved)
-    if not executable.exists():
-        return None
-
-    names = ["python.exe"] if os.name == "nt" else ["python", "python3"]
-    for name in names:
-        candidate = executable.parent / name
-        if candidate.exists():
-            return candidate
-    return None
-
-
 def _runtime_supports_thinking(
     invocation_prefix: list[str],
     env: dict[str, str] | None = None,
@@ -216,7 +190,7 @@ def _runtime_supports_thinking(
     if cache_key in _RUNTIME_CAPABILITY_CACHE:
         return _RUNTIME_CAPABILITY_CACHE[cache_key]
 
-    python_path = _python_for_invocation_prefix(invocation_prefix)
+    python_path = python_for_invocation_prefix(invocation_prefix, env)
     if python_path is not None:
         # Normal uv/conda/system-Python installations can be inspected through
         # their distribution metadata without starting the heavyweight CLI.
@@ -257,14 +231,16 @@ def _unsupported_runtime_message(*, winexe: bool = False) -> str:
     if winexe:
         return (
             "当前实际使用的 Windows pdf2zh_next.exe 不支持 DeepSeek V4 思考控制。"
-            "为避免 thinking 设置被忽略并产生额外费用，本次翻译已在 API 调用前停止。"
+            "无法保证开启或关闭思考的设置生效，本次翻译已在 API 调用前停止。"
             "请更新到支持 --deepseek-thinking-mode 的新版 exe，或关闭 --enable_winexe "
             "后在 server 目录运行 `python update_packages.py`。"
         )
     return (
         "当前实际使用的 pdf2zh_next 不支持 DeepSeek V4 思考控制。"
-        "为避免 thinking 设置被忽略并产生额外费用，本次翻译已在 API 调用前停止。"
+        "无法保证开启或关闭思考的设置生效，本次翻译已在 API 调用前停止。"
         "请在 server 目录运行 `python update_packages.py`，完成后重启 Server。"
+        "若使用 --enable_venv=False，请更新实际执行 pdf2zh_next 的 Python 环境，"
+        "或重新启用虚拟环境。"
     )
 
 
@@ -314,8 +290,8 @@ def prepare_deepseek_runtime_command(
                 + "。"
             )
 
-    invocation_prefix = _invocation_prefix(final_cmd)
-    supported = _runtime_supports_thinking(invocation_prefix, env=final_env)
+    prefix = pdf2zh_next_prefix(final_cmd)
+    supported = _runtime_supports_thinking(prefix, env=final_env)
     # deepseek-flash defaults to thinking ON; never strip flags and proceed.
     if is_deepseek_flash_model(model) and not supported:
         raise ValueError(
@@ -325,16 +301,8 @@ def prepare_deepseek_runtime_command(
         )
     policy = thinking_runtime_policy(mode, supported)
     if policy == "block":
-        raise ValueError(_unsupported_runtime_message())
-    if policy == "strip-and-allow":
         strip_thinking_fields_from_config(config_path)
-        updated = _remove_option(list(final_cmd), THINKING_MODE_FLAG)
-        updated = _remove_option(updated, REASONING_EFFORT_FLAG)
-        print(
-            "ℹ️ [DeepSeek V4] 当前 pdf2zh_next 不支持思考控制；"
-            "本次为不思考，已放行翻译。"
-        )
-        return updated
+        raise ValueError(_unsupported_runtime_message())
 
     updated = _remove_option(list(final_cmd), THINKING_MODE_FLAG)
     updated = _remove_option(updated, REASONING_EFFORT_FLAG)
@@ -343,11 +311,17 @@ def prepare_deepseek_runtime_command(
         updated.extend([REASONING_EFFORT_FLAG, str(effort)])
     if is_deepseek_flash_model(model):
         updated.append(FLASH_PATCH_FLAG)
+    if mode == "enabled" and effort not in ("high", "max"):
+        # 2.10.x 的引擎启动校验硬拒 low 等档位(2.9.0 无此校验)。不再探测拦
+        # 截, 而是让子进程安装校验绕过补丁——low 在两代引擎上都能真正生效;
+        # 未知引擎版本由补丁自身的白名单 fail-closed, 用户看到中文提示。
+        updated.append(EFFORT_PATCH_FLAG)
 
     print(
         "🧠 [DeepSeek] 已验证当前 pdf2zh_next 支持思考控制；"
         f"thinking={mode}"
         + (f", reasoning_effort={effort}" if mode == "enabled" else "")
+        + ("，低档位经兼容补丁放行" if EFFORT_PATCH_FLAG in updated else "")
     )
     return updated
 
@@ -377,7 +351,7 @@ def validate_winexe_runtime_if_selected(
     """Protect the winexe path, which bypasses execute_with_progress().
 
     Returns True when thinking fields may be written into config.toml.
-    Missing/disabled thinking on an old exe is allowed; enabled thinking is not.
+    Both enabled and disabled thinking require a capable executable.
     """
     if not is_deepseek_thinking_model(effective_model):
         return False
@@ -411,5 +385,6 @@ def validate_winexe_runtime_if_selected(
     )
     policy = thinking_runtime_policy(thinking_mode, supported)
     if policy == "block":
+        strip_thinking_fields_from_config(config_file)
         raise ValueError(_unsupported_runtime_message(winexe=True))
     return policy == "pass-flags"

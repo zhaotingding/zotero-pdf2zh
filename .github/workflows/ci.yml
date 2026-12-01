@@ -2,6 +2,7 @@ name: CI
 
 on:
     push:
+        branches: [main]
     pull_request:
 
 permissions:
@@ -22,8 +23,14 @@ jobs:
             - name: Install Server validation deps
               run: |
                   python -m pip install --upgrade pip
-                  python -m pip install -r server/requirements.txt pydantic
-                  python -m pip install --no-deps pdf2zh-next==2.9.0
+                  python - <<'PY'
+                  import json
+                  from pathlib import Path
+                  config = json.loads(Path('server/config/venv.json.example').read_text())
+                  Path('/tmp/pdf2zh-next-requirements.txt').write_text('\n'.join(config['pdf2zh_next']['uv']['packages']) + '\n')
+                  PY
+                  python -m pip install -r server/requirements.txt -r /tmp/pdf2zh-next-requirements.txt
+                  python -m pip check
 
             - name: Compile Server sources
               run: python -m compileall -q server
@@ -76,12 +83,12 @@ jobs:
               run: |
                   python - <<'PY'
                   from utils.config_migration import _merge_defaults
-                  defaults={'pdf2zh_next':{'uv':{'python_version':'3.12','packages':['pdf2zh_next>=2.9.0,<3.0.0','pypdf']}}}
+                  defaults={'pdf2zh_next':{'uv':{'python_version':'3.12','packages':['pdf2zh_next==2.10.2','pypdf']}}}
                   current={'pdf2zh_next':{'uv':{'python_version':'3.11','packages':['pdf2zh_next==2.8.2','pypdf==6.0.0','my-private-helper==1.0']}}}
                   merged=_merge_defaults(defaults,current)
                   packages=merged['pdf2zh_next']['uv']['packages']
                   assert merged['pdf2zh_next']['uv']['python_version']=='3.11'
-                  assert 'pdf2zh_next>=2.9.0,<3.0.0' in packages
+                  assert 'pdf2zh_next==2.10.2' in packages
                   assert 'pypdf' in packages
                   assert 'pdf2zh_next==2.8.2' not in packages
                   assert 'pypdf==6.0.0' not in packages
@@ -185,11 +192,16 @@ jobs:
                           assert len(result) == 4
                           assert result[0].rect.width == 200
 
+                      from server import PDFTranslator
+                      service = PDFTranslator.__new__(PDFTranslator)
+                      service.cropper = cropper
+                      config.engine = 'pdf2zh_next'
+                      config.dual_mode = 'LR'
+                      published = service._execute_crop_job(str(lr), config)
+                      assert published['status'] == 'success' and len(published['filePaths']) == 1
+                      with fitz.open(published['filePaths'][0]) as result:
+                          assert len(result) == 4 and result[0].rect.width == 200
                   server = Path('server/server.py').read_text(encoding='utf-8')
-                  crop_route = server.split('def crop(self):', 1)[1].split('def crop_compare(self):', 1)[0]
-                  assert 'source_path = input_path' in crop_route
-                  assert "_, source_path = self.cropper.pdf_dual_mode(input_path, 'LR', 'TB')" in crop_route
-                  assert 'self.cropper.crop_pdf(config, source_path, infile_type, new_path, new_type)' in crop_route
                   assert "infile_type == 'crop-compare'" in server
                   assert "infile_type == 'compare'" in server
                   print('PDF layout state transitions OK')
@@ -237,9 +249,9 @@ jobs:
                   assert 'def _safe_log_value' in config_source
 
                   updater = Path('server/utils/auto_update.py').read_text(encoding='utf-8')
-                  assert '/releases/download/{tag}/server.zip' in updater
+                  assert 'zhaotingding' in updater and 'guaguastandup' not in updater
                   assert '下载的 Server 版本不匹配' in updater
-                  assert '/raw/main/server.zip' not in updater
+                  assert 'gitee.com/' not in updater
                   assert 'repository/archive' not in updater
                   assert '下载内容不是 zip' in updater
 
@@ -253,8 +265,8 @@ jobs:
                   assert resolved_thinking_mode('null') == 'disabled'
                   assert resolved_thinking_mode('disabled') == 'disabled'
                   assert resolved_thinking_mode('enabled') == 'enabled'
-                  assert thinking_runtime_policy('disabled', False) == 'strip-and-allow'
-                  assert thinking_runtime_policy(None, False) == 'strip-and-allow'
+                  assert thinking_runtime_policy('disabled', False) == 'block'
+                  assert thinking_runtime_policy(None, False) == 'block'
                   assert thinking_runtime_policy('enabled', False) == 'block'
                   assert thinking_runtime_policy('disabled', True) == 'pass-flags'
                   assert thinking_runtime_policy('enabled', True) == 'pass-flags'
@@ -266,27 +278,19 @@ jobs:
                           zf.writestr('server/server.py', '__version__ = "4.1.1"\n')
                       assert _looks_like_zip(zpath)
                       assert not _looks_like_zip(html)
-                  gitee_urls = _server_download_urls('guaguastandup', 'zotero-pdf2zh', '4.1.1', 'gitee')
-                  assert gitee_urls[0] == 'https://gitee.com/guaguastandup/zotero-pdf2zh/releases/download/v4.1.1/server.zip'
-                  assert 'https://gitee.com/guaguastandup/zotero-pdf2zh/raw/v4.1.1/server.zip' in gitee_urls
-                  assert 'https://github.com/guaguastandup/zotero-pdf2zh/releases/download/v4.1.1/server.zip' in gitee_urls
-                  github_urls = _server_download_urls('guaguastandup', 'zotero-pdf2zh', '4.1.1', 'github')
-                  assert github_urls[0] == 'https://github.com/guaguastandup/zotero-pdf2zh/releases/download/v4.1.1/server.zip'
-                  assert 'https://raw.githubusercontent.com/guaguastandup/zotero-pdf2zh/v4.1.1/server.zip' in github_urls
-                  assert 'https://gitee.com/guaguastandup/zotero-pdf2zh/releases/download/v4.1.1/server.zip' in github_urls
-                  assert 'https://gitee.com/guaguastandup/zotero-pdf2zh/raw/v4.1.1/server.zip' in github_urls
-                  assert 'https://raw.githubusercontent.com/guaguastandup/zotero-pdf2zh/v4.1.1/server.zip' in gitee_urls
-                  assert gitee_urls[0] != github_urls[0]
-                  assert all('repository/archive' not in url for url in gitee_urls + github_urls)
+                  from utils.auto_update import OWNER, REPO, get_xpi_info_from_repo
+                  assert (OWNER, REPO) == ('zhaotingding', 'zotero-pdf2zh')
+                  raw = f'https://raw.githubusercontent.com/{OWNER}/{REPO}/main'
+                  for preference in ('github', 'gitee'):
+                      assert _server_download_urls(OWNER, REPO, '4.1.8', preference) == [raw + '/server.zip']
+                      assert get_xpi_info_from_repo(OWNER, REPO, expected_version='4.1.8', update_source=preference)[0] == [raw + '/zotero-pdf-2-zh-v4.1.8.xpi']
+                      assert _notice_urls(preference) == [raw + '/server/notice.json']
 
                   notice = json.loads(Path('server/notice.json').read_text(encoding='utf-8'))
                   assert isinstance(notice.get('notices'), list)
                   assert isinstance(notice.get('community'), dict)
                   assert 'qq_answer' not in notice['community']
                   assert any(group.get('status') == 'open' and group.get('id') for group in notice['community'].get('qq_groups', []))
-                  gitee_notice, github_notice = _notice_urls('gitee')
-                  assert gitee_notice.endswith('/raw/main/server/notice.json')
-                  assert github_notice == 'https://raw.githubusercontent.com/guaguastandup/zotero-pdf2zh/main/server/notice.json'
                   assert _notice_applies({'enabled': False, 'affects': ['4.1.2']}, '4.1.2') is False
                   assert _notice_applies({'affects': ['4.1.0']}, '4.1.2') is False
                   assert _notice_applies({'affects': ['4.1.0']}, '4.1.0') is True
@@ -315,32 +319,16 @@ jobs:
                       assert '检查依赖完整性和 `pdf2zh_next --help`' not in text
 
                   release = Path('.github/workflows/release.yml').read_text(encoding='utf-8')
-                  assert 'zip -r server.zip server' in release
-                  assert "grep -q 'server/server.py'" in release
+                  assert 'python tools/package_server.py --output server.zip' in release
                   assert 'plugin/build/zotero-pdf-2-zh.xpi --clobber' in release
                   print('Server security/config/updater invariants OK')
                   PY
 
             - name: Simulate Release server.zip layout
               run: |
-                  rm -f /tmp/server.zip
-                  zip -rq /tmp/server.zip server \
-                    -x 'server/translated/*' \
-                    -x 'server/zotero-pdf2zh-venv/*' \
-                    -x 'server/zotero-pdf2zh-next-venv/*' \
-                    -x 'server/zotero-wenyi-venv/*' \
-                    -x 'server/wenyi-runtime/*' \
-                    -x 'server/wenyi-tasks/*' \
-                    -x 'server/config/config.json' \
-                    -x 'server/config/config.toml' \
-                    -x 'server/config/venv.json' \
-                    -x 'server/__pycache__/*' \
-                    -x 'server/*/__pycache__/*' \
-                    -x '*.pyc'
-                  unzip -l /tmp/server.zip | grep -q 'server/server.py'
-                  unzip -l /tmp/server.zip | grep -q 'server/config/config.toml.example'
-                  unzip -l /tmp/server.zip | grep -q 'server/update_packages.py'
-                  unzip -l /tmp/server.zip | grep -q 'server/utils/deepseek_thinking.py'
+                  python tools/package_server.py --output /tmp/server.zip
+                  python -m unittest discover -s tools/tests -p 'test_*.py'
+
 
     lint:
         runs-on: ubuntu-latest
@@ -384,14 +372,14 @@ jobs:
                   assert 'sanitizeDeepSeekHistory' in editor or 'sanitizeDeepSeekHistory' in enhancements
                   assert 'fetch-models-btn' in enhancements
                   assert 'function migrateLegacyDeepSeekConfig' in preference_script
-                  assert 'legacyModel === "deepseek-reasoner"' in preference_script
-                  assert 'llmApi.extraData.deepseek_thinking_mode = "enabled"' in preference_script
+                  assert 'llmApi.model = "deepseek-v4-flash"' in preference_script
+                  assert 'llmApi.extraData.deepseek_thinking_mode = "enabled"' not in preference_script
                   assert 'llmApi.extraData.deepseek_thinking_mode = "disabled"' in preference_script
 
                   assert 'getOperationValidationError' in helper
                   assert 'throw error;' in helper
                   assert 'progress.complete(result.succeeded, result.failed)' in helper
-                  assert 'progress.complete(0, tasks.length)' in helper
+                  assert 'progress.complete(0, fresh.length)' in helper
                   assert 'Zotero.File.getValidFileName(leaf)' in helper
                   assert 'renameAttachmentFile(' not in helper
                   assert 'private static currentAttachKeys' not in helper
