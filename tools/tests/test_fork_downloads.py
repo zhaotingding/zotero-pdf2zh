@@ -19,12 +19,21 @@ class ForkDownloadsTests(unittest.TestCase):
         package = json.loads((ROOT / "plugin/package.json").read_text(encoding="utf-8"))
         addon_id = package["config"]["addonID"]
         update, = json.loads((ROOT / "plugin/update.json").read_text(encoding="utf-8"))["addons"][addon_id]["updates"]
-        xpi = ROOT / f"zotero-pdf-2-zh-v{package['version']}.xpi"
-        self.assertEqual(update["version"], package["version"])
+        label = f"d-{package['version']}"
+        xpi = ROOT / f"{label}-zotero-pdf2zh.xpi"
+        self.assertCountEqual(ROOT.glob("*.xpi"), [xpi])
+        self.assertIn(f"[{xpi.name}]({RAW}/{xpi.name})", (ROOT / "README.md").read_text(encoding="utf-8"))
+        self.assertEqual(update["version"], f"{package['version']}.{package['forkRevision']}")
+        self.assertGreater(int(package["forkRevision"]), 0)
         self.assertEqual(update["update_link"], f"{RAW}/{xpi.name}")
         self.assertEqual(update["update_hash"], "sha512:" + hashlib.sha512(xpi.read_bytes()).hexdigest())
         with zipfile.ZipFile(xpi) as archive:
             manifest = json.loads(archive.read("manifest.json"))
+            self.assertEqual(manifest["name"], f"d-Zotero PDF2zh ({label})")
+            self.assertEqual(manifest["version"], update["version"])
+            self.assertEqual(addon_id, "pdf2zh@guaguastandup.com")
+            self.assertIn("zhaotingding", manifest["author"])
+            self.assertIn(f'"version":"{label}"', archive.read("content/preferences.xhtml").decode())
             self.assertEqual(manifest["applications"]["zotero"]["id"], addon_id)
             self.assertEqual(manifest["applications"]["zotero"]["update_url"], RAW + "/plugin/update.json")
             self.assertIn(b"operation-progress-file-done-review", archive.read("content/scripts/pdf2zh.js"))

@@ -168,7 +168,7 @@ python server.py --env_tool=conda
 
 ## ステップ4: プラグインをダウンロードしてインストール
 
-v4.0.0 [ダウンロード](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/zotero-pdf-2-zh-v4.1.8.xpi)
+d-PDF2zh [ダウンロード](https://github.com/zhaotingding/zotero-pdf2zh#download-xpi)
 
 Zoteroで「ツール→プラグイン」を開き、xpiファイルをドラッグしてインストールします。必要に応じてZoteroを再起動してください。
 

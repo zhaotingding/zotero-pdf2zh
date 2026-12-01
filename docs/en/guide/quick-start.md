@@ -47,7 +47,7 @@ python server.py
 
 ### Step 3: Install Plugin
 
-1. Download the latest plugin: [最新版本](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/zotero-pdf-2-zh-v4.1.8.xpi)
+1. Download the latest plugin: [最新版本](https://github.com/zhaotingding/zotero-pdf2zh#download-xpi)
 2. In Zotero, open "Tools → Add-ons"
 3. Drag the xpi file into the add-ons window
 4. Restart Zotero if needed

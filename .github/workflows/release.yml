@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags:
-      - 'v**'
+      - 'd-*'
 
 permissions:
   contents: write
@@ -30,7 +30,6 @@ jobs:
           from pathlib import Path
 
           tag = os.environ['GITHUB_REF_NAME']
-          expected = tag[1:] if tag.startswith('v') else tag
           plugin_version = str(json.loads(Path('plugin/package.json').read_text(encoding='utf-8'))['version'])
           server_text = Path('server/server.py').read_text(encoding='utf-8')
           match = re.search(r'^__version__\s*=\s*["\x27]([^"\x27]+)["\x27]', server_text, re.MULTILINE)
@@ -38,7 +37,7 @@ jobs:
               raise SystemExit('Could not find server __version__')
           server_version = match.group(1)
           print(f'tag={tag} plugin={plugin_version} server={server_version}')
-          if plugin_version != expected or server_version != expected:
+          if tag != f'd-{plugin_version}' or server_version != plugin_version:
               raise SystemExit('Release tag does not match plugin/Server versions')
           PY
 
@@ -78,7 +77,7 @@ jobs:
         run: cd plugin/ && npm run build
 
       - name: Verify canonical XPI exists
-        run: test -f plugin/build/zotero-pdf-2-zh.xpi
+        run: test -f "plugin/build/${GITHUB_REF_NAME}-zotero-pdf2zh.xpi"
 
       # Build and validate every artifact before creating/updating the GitHub
       # Release. This prevents a failed Server packaging step from leaving a
@@ -88,15 +87,17 @@ jobs:
           python tools/package_server.py --output server.zip
           python -m unittest discover -s tools/tests -p 'test_*.py'
 
-      - name: Release plugin to GitHub
-        run: |
-          cd plugin/ && npm run release
-          sleep 1s
-
       - name: Upload canonical Release assets
         run: |
-          gh release upload ${{ github.ref_name }} plugin/build/zotero-pdf-2-zh.xpi --clobber
-          gh release upload ${{ github.ref_name }} server.zip --clobber
+          xpi="${GITHUB_REF_NAME}-zotero-pdf2zh.xpi"
+          # Publish the tracked XPI whose bytes were checked against plugin/update.json.
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$xpi" server.zip --clobber
+          else
+            flags=()
+            if [[ "${GITHUB_REF_NAME#d-}" == *-* ]]; then flags+=(--prerelease); fi
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}" "$xpi" server.zip
+          fi
 
       - name: Notify release
         uses: apexskier/github-release-commenter@v1

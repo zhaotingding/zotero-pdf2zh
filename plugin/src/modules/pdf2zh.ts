@@ -50,15 +50,16 @@ export class PDF2zhUIFactory {
                 command: "crop-comparePDF",
             },
         ];
+        const menuTitle = getString("prefs-title");
         const pdf2zhMenu: MenuitemOptions = {
             tag: "menu",
             id: "zotero-itemmenu-pdf2zh",
             icon: menuIcon,
-            label: `PDF2zh`,
+            label: menuTitle,
             children: MENU_ITEMS.map(({ id, label, command }) => ({
                 tag: "menuitem",
                 id: `zotero-itemmenu-${id}`,
-                label: `PDF2zh: ${label}`,
+                label: `${menuTitle}: ${label}`,
                 commandListener: () => addon.hooks.onDialogEvents(command),
             })),
         };

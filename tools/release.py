@@ -80,7 +80,7 @@ def main():
         server = re.search(r'^__version__\s*=\s*[\'\"]([^\'\"]+)', (ROOT / 'server/server.py').read_text(encoding="utf-8"), re.M).group(1)
         if server != version:
             parser.error('Plugin and Server versions must match')
-        tag = 'v' + version
+        tag = 'd-' + version
         if run('git', 'tag', '--list', tag, capture=True) or run('git', 'ls-remote', '--tags', 'origin', 'refs/tags/' + tag, capture=True):
             parser.error('Version tag already exists; never overwrite a release')
         run(sys.executable, '-m', 'unittest', 'discover', '-s', 'tools/tests')
