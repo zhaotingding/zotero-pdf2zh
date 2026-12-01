@@ -1,7 +1,7 @@
 startup-begin = 插件加载中
 startup-finish = 插件已就绪
 
-prefs-title = PDF2zh
+prefs-title = d-PDF2zh
 
 prefs-menu-translate = 翻译PDF
 prefs-menu-cut = 裁剪PDF

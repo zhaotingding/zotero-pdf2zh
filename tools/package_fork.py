@@ -23,8 +23,9 @@ def prepare(root):
     if not re.search(rf'^__version__\s*=\s*["\']{re.escape(version)}["\']', server, re.M):
         raise ValueError("Plugin and Server versions must match")
     folder = root / "plugin/build"
-    xpi = folder / "zotero-pdf-2-zh.xpi"
-    name = f"zotero-pdf-2-zh-v{version}.xpi"
+    name = f"d-{version}-zotero-pdf2zh.xpi"
+    xpi = folder / name
+    zotero_version = f"{version}.{pkg['forkRevision']}"
     addon_id = pkg["config"]["addonID"]
     with zipfile.ZipFile(xpi) as archive:
         manifest = json.loads(archive.read("manifest.json"))
@@ -32,7 +33,8 @@ def prepare(root):
     updates = json.loads((folder / "update.json").read_text(encoding="utf-8"))
     update, = updates["addons"][addon_id]["updates"]
     if (app["id"] != addon_id or app["update_url"] != f"{RAW}/plugin/update.json"
-            or manifest["version"] != version or update["version"] != version
+            or manifest["name"] != f"{pkg['config']['addonName']} (d-{version})"
+            or manifest["version"] != zotero_version or update["version"] != zotero_version
             or update["update_link"] != f"{RAW}/{name}"
             or update["update_hash"] != "sha512:" + hashlib.sha512(xpi.read_bytes()).hexdigest()):
         raise ValueError("Rebuild the personal XPI and its matching update manifest first")

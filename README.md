@@ -33,15 +33,15 @@
 >
 > 在 Windows 首次登记后端后，可直接在 Zotero 点“翻译 PDF”启动服务。个人版保留可跳转大纲、行内公式和成品排版告警。已有独立数据目录可用 `python start_service.py --data-dir <现有数据目录>` 启动。[开发与复审流程](AGENTS.md)
 >
-> 📦 **下载个人版：** [Zotero 插件 XPI](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/zotero-pdf-2-zh-v4.1.8.xpi) · [Server](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/server.zip) · [个人版文档](docs/zh/index.md) · [开发者指南](CONTRIBUTING.md)
+> <a id="download-xpi"></a> 📦 **下载个人版** · [d-4.1.8-zotero-pdf2zh.xpi](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/d-4.1.8-zotero-pdf2zh.xpi) · [Server](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/server.zip) · [个人版文档](docs/zh/index.md) · [开发者指南](CONTRIBUTING.md)
 
 </div>
 
 ### 在 Windows 使用本分支的插件和本地服务
 
-从本分支源码安装时，在 `plugin/` 中用 Node.js 22.8 或更高版本运行 `npm ci` 和 `npm run build`，在 Zotero 插件管理器中安装生成的 `plugin/build/zotero-pdf-2-zh.xpi`。后端使用同一份源码中的 `server/` 和安装后端依赖的 Python 环境。
+从本分支源码安装时，在 `plugin/` 中用 Node.js 22.8 或更高版本运行 `npm ci` 和 `npm run build`，在 Zotero 插件管理器中安装 `plugin/build/` 中以 `d-` 开头的 XPI。后端使用同一份源码中的 `server/` 和安装后端依赖的 Python 环境。
 
-按下文首次启动本地 `server.py` 后，服务会登记实际解释器、源码和数据目录。之后点击 Zotero 的「PDF2zh → 翻译 PDF」即可启动或复用服务。也可在「设置 → PDF2zh → 选择本地服务」中依次选择 `server.py` 和对应的 `python.exe`。移动安装目录后，可在同一处重新选择。桌面快捷方式可自行删除。
+按下文首次启动本地 `server.py` 后，服务会登记实际解释器、源码和数据目录。之后点击 Zotero 的「d-PDF2zh → 翻译 PDF」即可启动或复用服务。也可在「设置 → d-PDF2zh → 选择本地服务」中依次选择 `server.py` 和对应的 `python.exe`。移动安装目录后，可在同一处重新选择。桌面快捷方式可自行删除。
 
 ## 📖 目录
 
@@ -225,7 +225,7 @@ python server.py --env_tool=conda
 
 ## 第四步：下载并安装插件
 
-最新版本 [下载链接](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/zotero-pdf-2-zh-v4.1.8.xpi)（[版本历史](https://github.com/zhaotingding/zotero-pdf2zh/commits/main/)）
+最新版本 [下载链接](#download-xpi)（[版本历史](https://github.com/zhaotingding/zotero-pdf2zh/commits/main/)）
 
 1. 安装方式：在zotero中打开“工具-插件”，将xpi文件拖入，进行安装。（若拖入后功能未生效，请重启Zotero）
 2. 如何更新：您可以在zotero中检查更新，或选择自动更新，来获取最新版本插件。

@@ -134,11 +134,11 @@ pip install onnx==1.16.1
 
 1. **确认 Zotero 版本**
    - 插件目前支持 Zotero 7、8、9、10
-   - 请从 [最新 Release](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/zotero-pdf-2-zh-v4.1.8.xpi) 安装 XPI
+   - 请从 [最新 Release](https://github.com/zhaotingding/zotero-pdf2zh#download-xpi) 安装 XPI
    - Zotero 8 适配由 @[Aphcity](https://github.com/Aphcity) 完成
 
 2. **下载正确的插件版本**
-   - 最新版本：[最新版本](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/zotero-pdf-2-zh-v4.1.8.xpi)
+   - 最新版本：[最新版本](https://github.com/zhaotingding/zotero-pdf2zh#download-xpi)
    - 旧版本 v2.4.3 / v3.0.x 可能存在兼容性问题
 
 3. **在 Zotero 中检查更新**

@@ -1,7 +1,7 @@
 startup-begin = Addon is loading
 startup-finish = Addon is ready
 
-prefs-title = PDF2zh
+prefs-title = d-PDF2zh
 
 prefs-menu-translate = Translate PDF
 prefs-menu-cut = Cut PDF

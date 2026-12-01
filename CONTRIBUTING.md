@@ -7,7 +7,7 @@
 
 在 `dev/zhaoting.ding` 开发，使用 `git fetch upstream` 和 `git merge upstream/main` 主动引入上游。通过测试和 WorkBuddy 复审后，向 `zhaotingding/zotero-pdf2zh:main` 提交 PR。向原作者贡献单项修复时，从最新 `upstream/main` 新建独立分支，只挑选相关提交，把 PR 目标改为 `guaguastandup/zotero-pdf2zh:main`。
 
-发布个人版前，在 `plugin/` 运行 `npm ci`、`npm test` 和 `npm run build`，再从仓库根目录运行 `python tools/package_fork.py`。将生成的根目录 XPI、Server 和 Docker 压缩包及 `plugin/update.json` 随同一 PR 审核。需要已安装用户收到升级时，同步提高插件与后端版本，更新文档中的当前 XPI 文件名，并从稳定分支移除旧版本的根目录 XPI。下载清单带 XPI 的 SHA-512 摘要。
+发布个人版前，在 `plugin/` 运行 `npm ci`、`npm test` 和 `npm run build`，再从仓库根目录运行 `python tools/package_fork.py`。将生成的根目录 XPI、Server 和 Docker 压缩包及 `plugin/update.json` 随同一 PR 审核。合入上游版本时，插件和后端沿用相同的基础版本，并将 `plugin/package.json` 的 `forkRevision` 设为 1。公开版号和文件名以 `d-<基础版本>` 开头，Zotero 用第四段数字比较同一基础版本下的个人版更新。同一基础版本再次发布插件时递增 `forkRevision`。基础版本变化时更新 README 下载链接并移除上一版的根目录 XPI。下载清单带 XPI 的 SHA-512 摘要。
 
 ## 仓库结构
 
@@ -80,7 +80,7 @@ Server 端改动原则上用一次性脚本验证（`server/tests` 以外的路�
 - `ci.yml`：push/PR 触发——Server 测试 + 安全/更新器不变量断言、插件
   测试/lint/build、发布产物布局模拟。
 - `windows-env-ci.yml`：Windows 下的环境管理语义测试。
-- `release.yml`：仅 `v*` tag 触发——校验 tag 与两处版本号一致 → 密钥扫描
+- `release.yml`：仅 `d-*` tag 触发——校验 tag 与两处版本号一致 → 密钥扫描
   → 插件 lint/build → `tools/package_server.py` 白名单打包 → 上传 Release
   资产。
 
@@ -89,8 +89,8 @@ Server 端改动原则上用一次性脚本验证（`server/tests` 以外的路�
 1. 确认 `plugin/package.json` 的 `version` 与 `server/server.py` 的
    `__version__` 一致（release.yml 会拒绝不一致的 tag）；
 2. 提交版本号变更（commit 信息如 `chore: bump version to 4.2.0`）；
-3. 打 tag 并推送：`git tag v4.2.0 && git push origin v4.2.0`；
-4. CI 通过后 GitHub Release 自动带上 XPI 与 server.zip；
+3. 打 tag 并推送：`git tag d-4.2.0 && git push origin d-4.2.0`；
+4. CI 通过后，GitHub Release 使用当前标签作为名称，并提供与更新清单一致的个人版 XPI 和 server.zip；
 5. 个人版文档随本仓库 main 一起交付。
 
 ## 分支惯例

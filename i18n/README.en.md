@@ -170,7 +170,7 @@ The translation function depends on this Python script, **you need to keep the s
 
 ## Step 4: Download and Install Plugin
 
-Download v4.0.0 [here](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/zotero-pdf-2-zh-v4.1.8.xpi)
+Download d-PDF2zh [here](https://github.com/zhaotingding/zotero-pdf2zh#download-xpi)
 
 In Zotero, open "Tools → Plugins", drag the xpi file to install. Restart Zotero if needed.
 

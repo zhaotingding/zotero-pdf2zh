@@ -169,7 +169,7 @@ La fonction de traduction dépend de ce script Python, **vous devez garder le sc
 
 ## Étape 4 : Télécharger et Installer le Plugin
 
-Téléchargez v4.0.0 [ici](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/zotero-pdf-2-zh-v4.1.8.xpi)
+Téléchargez d-PDF2zh [ici](https://github.com/zhaotingding/zotero-pdf2zh#download-xpi)
 
 Dans Zotero, ouvrez "Outils → Plugins", faites glisser le fichier xpi pour installer. Redémarrez Zotero si nécessaire.
 

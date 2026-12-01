@@ -171,11 +171,7 @@ The Server will not update your system Python environment in this mode. Runtime 
 
 ## 9. Install the Zotero Plugin
 
-Latest XPI:
-
-```text
-https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/zotero-pdf-2-zh-v4.1.8.xpi
-```
+Choose the XPI starting with `d-` in the [fork's downloads](https://github.com/zhaotingding/zotero-pdf2zh#download-xpi).
 
 Steps:
 

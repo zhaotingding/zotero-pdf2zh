@@ -283,7 +283,8 @@ jobs:
                   raw = f'https://raw.githubusercontent.com/{OWNER}/{REPO}/main'
                   for preference in ('github', 'gitee'):
                       assert _server_download_urls(OWNER, REPO, '4.1.8', preference) == [raw + '/server.zip']
-                      assert get_xpi_info_from_repo(OWNER, REPO, expected_version='4.1.8', update_source=preference)[0] == [raw + '/zotero-pdf-2-zh-v4.1.8.xpi']
+                      filename = 'd-4.2.0-zotero-pdf2zh.xpi'
+                      assert get_xpi_info_from_repo(OWNER, REPO, expected_version='4.2.0', update_source=preference) == ([raw + '/' + filename], filename)
                       assert _notice_urls(preference) == [raw + '/server/notice.json']
 
                   notice = json.loads(Path('server/notice.json').read_text(encoding='utf-8'))
@@ -320,7 +321,7 @@ jobs:
 
                   release = Path('.github/workflows/release.yml').read_text(encoding='utf-8')
                   assert 'python tools/package_server.py --output server.zip' in release
-                  assert 'plugin/build/zotero-pdf-2-zh.xpi --clobber' in release
+                  assert 'gh release upload "$GITHUB_REF_NAME" "$xpi" server.zip --clobber' in release
                   print('Server security/config/updater invariants OK')
                   PY
 
@@ -462,10 +463,13 @@ jobs:
 
             - name: Verify XPI contents
               run: |
-                  test -f plugin/build/zotero-pdf-2-zh.xpi
-                  unzip -l plugin/build/zotero-pdf-2-zh.xpi | grep -q 'content/llmApiEditorEnhancements.js'
-                  unzip -l plugin/build/zotero-pdf-2-zh.xpi | grep -q 'locale/en-US/pdf2zh-addon.ftl'
-                  unzip -l plugin/build/zotero-pdf-2-zh.xpi | grep -q 'locale/zh-CN/pdf2zh-addon.ftl'
+                  version=$(node -p "require('./plugin/package.json').version")
+                  xpi="plugin/build/d-${version}-zotero-pdf2zh.xpi"
+                  test -f "$xpi"
+                  unzip -Z1 "$xpi" > "$RUNNER_TEMP/xpi-contents"
+                  grep -Fxq 'content/llmApiEditorEnhancements.js' "$RUNNER_TEMP/xpi-contents"
+                  grep -Fxq 'locale/en-US/pdf2zh-addon.ftl' "$RUNNER_TEMP/xpi-contents"
+                  grep -Fxq 'locale/zh-CN/pdf2zh-addon.ftl' "$RUNNER_TEMP/xpi-contents"
 
             - name: Upload build result
               uses: actions/upload-artifact@v4

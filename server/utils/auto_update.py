@@ -87,8 +87,11 @@ def _download_first(urls, destination, label):
 def get_xpi_info_from_repo(owner, repo, branch="main", expected_version=None, update_source="github"):
     if not expected_version:
         return [], None
-    name = f"zotero-pdf-2-zh-v{expected_version}.xpi"
-    return [f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{name}"], "zotero-pdf-2-zh.xpi"
+    # The remote version is also used in the local download filename.
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}(?:-[0-9A-Za-z.-]+)?", str(expected_version)):
+        raise ValueError("Invalid XPI version")
+    name = f"d-{expected_version}-zotero-pdf2zh.xpi"
+    return [f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{name}"], name
 
 
 def smart_file_sync(source_dir, target_dir, stats, backup_dir, updated_files, new_files, exclude_dirs=None):

@@ -211,7 +211,7 @@ Zotero PDF2zh does not automatically rewrite, repack, or rasterize every user PD
 
 ## Personal fork updates
 
-Zotero and the server check the fork’s reviewed main branch. Download the [matching plugin](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/zotero-pdf-2-zh-v4.1.8.xpi) and [server archive](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/server.zip). Engine environment maintenance is a separate operation.
+Zotero and the server check the fork’s reviewed main branch. Download the [matching plugin](https://github.com/zhaotingding/zotero-pdf2zh#download-xpi) and [server archive](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/server.zip). Engine environment maintenance is a separate operation.
 
 ## Project notices
 

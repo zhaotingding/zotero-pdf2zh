@@ -171,11 +171,7 @@ python server.py --enable_venv=False
 
 ## 9. 安装 Zotero 插件
 
-最新 XPI：
-
-```text
-https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/zotero-pdf-2-zh-v4.1.8.xpi
-```
+在[个人版下载区](https://github.com/zhaotingding/zotero-pdf2zh#download-xpi)选择以 `d-` 开头的 XPI。
 
 安装步骤：
 

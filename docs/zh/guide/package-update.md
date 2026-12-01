@@ -207,7 +207,7 @@ Expected dict-like object, got NoneType
 
 ## 个人版源码更新
 
-Zotero 插件与后端从个人仓库审核后的 main 分支检查更新。可直接下载[配套插件](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/zotero-pdf-2-zh-v4.1.8.xpi)和[后端安装包](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/server.zip)。引擎环境通过包管理入口维护。
+Zotero 插件与后端从个人仓库审核后的 main 分支检查更新。可直接下载[配套插件](https://github.com/zhaotingding/zotero-pdf2zh#download-xpi)和[后端安装包](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/server.zip)。引擎环境通过包管理入口维护。
 
 ## 项目通知
 
