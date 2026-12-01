@@ -19,6 +19,7 @@ runs:
           print("Legacy CLI host:", platform.system(), platform.machine(), platform.mac_ver()[0])
           if os.environ.get("RUNNER_OS") == "macOS":
               assert platform.machine() == "arm64"
+              assert platform.mac_ver()[0].split(".")[0] in {"15", "26"}
     - name: Confirm the legacy Python environment before installing dependencies
       shell: python
       run: |

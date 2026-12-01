@@ -24,9 +24,11 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                os: [ubuntu-latest, windows-latest, macos-latest]
+                os: [ubuntu-latest, windows-latest, macos-arm64]
         timeout-minutes: 25
-        runs-on: ${{ matrix.os }}
+        # Both macOS pools use Apple Silicon and run both real-engine suites.
+        # Prefer 15; a second attempt can acquire 26 without changing the reviewed commit.
+        runs-on: ${{ matrix.os == 'macos-arm64' && (github.run_attempt == '2' && 'macos-26' || 'macos-15') || matrix.os }}
         steps:
             - uses: actions/checkout@v4
             - uses: actions/setup-python@v5
