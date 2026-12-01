@@ -4,7 +4,16 @@ import { version as pluginVersion } from "../../package.json";
 import { visibleTask } from "./pdf2zhTaskPolling";
 import { FileProcessor } from "./pdf2zhFileProcessor";
 import { ensureTranslationService } from "./pdf2zhLocalService";
+import { tableModeFromPref, supportsTableMode } from "./pdf2zhTableMode";
+import { supportsReferenceSkip } from "./pdf2zhReferenceSkip";
 import {
+    needsDeepSeekFlashPatch,
+    supportsDeepSeekFlashPatch,
+} from "./pdf2zhDeepSeekFlash";
+import { buildAttachmentTitle } from "./pdf2zhTitleFormat";
+import { presentableError } from "./errorCatalog";
+import {
+    classifyPDFFileName,
     isPDFPath,
     taskFinishedWithoutFiles,
     validatePDFBytes,
@@ -16,6 +25,18 @@ import {
     JobProgressUpdate,
 } from "./pdf2zhTypes";
 import { loadLLMApisFromPrefs } from "./preferenceScript";
+import { translationConfig, wenyiModelOptions } from "./wenyiConfig";
+import axios from "axios";
+import { readGlossaryFile } from "./pdf2zhGlossary";
+import { supportsWenyi } from "./pdf2zhWenyiSupport";
+import {
+    ServerRequestError,
+    errorMessage,
+    formatServerRequestError,
+    normalizeServerAddress,
+    probeServerHealth,
+    withServerTransport,
+} from "./pdf2zhServerErrors";
 
 export class PDF2zhHelperFactory {
     // 翻译请求本身不要重试，避免同一篇 PDF 被重复翻译。
@@ -26,6 +47,10 @@ export class PDF2zhHelperFactory {
     // Server may report completion before its file metadata is visible to the
     // polling endpoint. Allow a short grace period, never the full job timeout.
     private static readonly COMPLETED_FILE_GRACE_MS = 20_000;
+    private static readonly tableFallbackNotices = new Set<string>();
+    // server 提示「复用了磁盘上保存的 API Key」时只弹一次，避免批量翻译刷屏。
+    private static readonly serverWarningsShown = new Set<string>();
+    private static readonly referenceFallbackNotices = new Set<string>();
 
     private static readonly inFlight = new Set<string>();
 
@@ -104,18 +129,79 @@ export class PDF2zhHelperFactory {
             const progress = JobProgressPopup.open(
                 fresh.map((task) => task.fileName),
             );
-            if (endpoint === "translate") {
-                try {
+            try {
+                if (endpoint === "translate") {
                     await ensureTranslationService(
                         fresh[0].config.serverUrl,
                         () => progress.waitForService(),
                         getString,
                     );
-                } catch (error) {
-                    progress.complete(0, fresh.length);
-                    ztoolkit.getGlobal("alert")(String(error));
-                    return;
                 }
+                const checked = new Map<
+                    string,
+                    Awaited<ReturnType<typeof probeServerHealth>>
+                >();
+                // 主来源: 选择文件时已存入设置的术语内容(翻译时零磁盘读取)。
+                // 路径 pref 只作旧版本升级兼容的兜底(老用户还没重新选择过)。
+                // 注意: pref 读取可能是布尔 false, `?.toString()||""` 会把它变成
+                // 字符串 "false"(truthy)——这里必须按类型过滤。
+                const prefText = (key: string) => {
+                    const value = getPref(key);
+                    return typeof value === "string" ? value : "";
+                };
+                const glossaryStored = prefText("glossaryCsv");
+                const glossaryPath = prefText("glossaryFile");
+                let glossaryCsv: string | undefined;
+                for (const task of fresh) {
+                    task.config.serverUrl = normalizeServerAddress(
+                        task.config.serverUrl,
+                    );
+                    let health = checked.get(task.config.serverUrl);
+                    if (!health) {
+                        health = await probeServerHealth(
+                            task.config.serverUrl,
+                            (url) =>
+                                axios.get(url, {
+                                    timeout: 10_000,
+                                    validateStatus: () => true,
+                                }),
+                        );
+                        checked.set(task.config.serverUrl, health);
+                    }
+                    // Wenyi 引擎需要 server 明确声明支持(/health engines 字段):
+                    // 旧 server 收到 wenyi 任务只会给出晦涩报错, 这里前置拦截。
+                    if (
+                        task.config.engine === "wenyi" &&
+                        !supportsWenyi(health)
+                    ) {
+                        throw new Error(
+                            getString("operation-error-wenyi-server"),
+                        );
+                    }
+                    if (
+                        (glossaryStored || glossaryPath) &&
+                        task.config.engine === "pdf2zh_next" &&
+                        (task.endpoint === "translate" ||
+                            ((task.endpoint === "compare" ||
+                                task.endpoint === "crop-compare") &&
+                                this.getFileType(task.fileName) ===
+                                    PDFType.ORIGIN))
+                    ) {
+                        if (!health.supportsGlossaryUpload) {
+                            throw new Error(getString("glossary-error-server"));
+                        }
+                        glossaryCsv ??=
+                            glossaryStored ||
+                            (glossaryPath
+                                ? await readGlossaryFile(glossaryPath)
+                                : "");
+                        task.config.glossaryCsv = glossaryCsv;
+                    }
+                }
+            } catch (error) {
+                progress.complete(0, fresh.length);
+                ztoolkit.getGlobal("alert")(this.userFacingError(error));
+                return;
             }
             try {
                 const result = await FileProcessor.getInstance().processBatch(
@@ -143,6 +229,14 @@ export class PDF2zhHelperFactory {
             return getString("operation-action-crop-compare");
         }
         return getString("operation-action-translate");
+    }
+
+    static userFacingError(error: unknown): string {
+        return (
+            formatServerRequestError(error, (key, args) =>
+                getString(key, { args }),
+            ) ?? errorMessage(error)
+        );
     }
 
     static formatJobProgressText(update: JobProgressUpdate): string {
@@ -295,6 +389,11 @@ export class PDF2zhHelperFactory {
             `Processing Single File: ${fileName}, ServerConfig: ${config}`,
         );
         try {
+            if (config.engine === "wenyi" && endpoint !== "translate") {
+                throw new Error(
+                    getString("operation-error-wenyi-translate-only"),
+                );
+            }
             onProgress?.({ phase: "submitting", fileName, endpoint });
             const fileData = await this.prepareFileData(item);
             const response = await this.sendRequest(
@@ -317,19 +416,21 @@ export class PDF2zhHelperFactory {
             });
         } catch (error) {
             ztoolkit.log(`处理单个文件失败: ${fileName}, 错误: ${error}`);
-            const message =
-                error instanceof Error
-                    ? error.message
-                    : getString("operation-error-unknown");
+            const message = this.userFacingError(error);
             onProgress?.({
                 phase: "file-failed",
                 fileName,
                 endpoint,
                 error: message,
             });
+            // alert 是模态框: 超长引擎输出会把对话框撑满屏幕且难以关闭。
+            const alertMessage =
+                message.length > 300
+                    ? `${message.slice(0, 300)}\n…(已截断，完整错误请查看 server 终端日志)`
+                    : message;
             ztoolkit.getGlobal("alert")(
                 getString("operation-error-single-file", {
-                    args: { fileName, message },
+                    args: { fileName, message: alertMessage },
                 }),
             );
             // FileProcessor owns batch success/failure accounting. Propagate the
@@ -358,14 +459,6 @@ export class PDF2zhHelperFactory {
         ) => void,
     ) {
         return this.retryOperation(async () => {
-            // 获取激活的 LLM API 配置
-            let llmApiConfig;
-            if (config.engine == "pdf2zh") {
-                llmApiConfig = this.getActiveLLMApiConfig(config.service);
-            } else {
-                llmApiConfig = this.getActiveLLMApiConfig(config.next_service);
-            }
-
             const requestBody: any = {
                 fileName: fileData.fileName,
                 fileContent: fileData.base64,
@@ -374,7 +467,125 @@ export class PDF2zhHelperFactory {
                 // 没带这个标记的旧插件（含 DCC 4.0.3）会走 Server 同步返回 fileList。
                 asyncJob: true,
             };
-            ztoolkit.log("server config: ", config);
+            let llmApiConfig = this.getActiveLLMApiConfig(
+                config.engine === "wenyi"
+                    ? "deepseek"
+                    : config.engine === "pdf2zh"
+                      ? config.service
+                      : config.next_service,
+            );
+            if (config.engine === "wenyi") {
+                if (
+                    llmApiConfig?.service !== "deepseek" ||
+                    typeof llmApiConfig.apiKey !== "string" ||
+                    !llmApiConfig.apiKey.trim()
+                ) {
+                    throw new Error(
+                        getString("operation-error-wenyi-key-required"),
+                    );
+                }
+                // Reuse only authentication and the two shared thinking controls.
+                requestBody.wenyi = {
+                    ...config.wenyi,
+                    model: wenyiModelOptions(llmApiConfig.extraData),
+                };
+                llmApiConfig = {
+                    service: "deepseek",
+                    apiKey: llmApiConfig.apiKey.trim(),
+                };
+            }
+            const wantsTableMode =
+                config.engine === "pdf2zh_next" && Boolean(config.tableMode);
+            const wantsReferenceSkip =
+                config.engine === "pdf2zh_next" &&
+                config.skipReferences === "true";
+            const wantsFlashPatch =
+                config.engine === "pdf2zh_next" &&
+                needsDeepSeekFlashPatch(llmApiConfig);
+            const wantsCustomService =
+                llmApiConfig?.apiType === "openai-compatible";
+            if (
+                wantsTableMode ||
+                wantsReferenceSkip ||
+                wantsFlashPatch ||
+                wantsCustomService
+            ) {
+                const serverUrl = this.normalizeServerUrl(config.serverUrl);
+                const health = await fetch(serverUrl + "/health", {
+                    cache: "no-store",
+                });
+                if (!health.ok) {
+                    throw new Error(
+                        "Server capability check failed: HTTP " + health.status,
+                    );
+                }
+                const capabilities: any = await health.json();
+                if (
+                    wantsCustomService &&
+                    capabilities?.customServices !== true
+                ) {
+                    throw new Error(
+                        getString("custom-service-server-required"),
+                    );
+                }
+                if (
+                    wantsFlashPatch &&
+                    !supportsDeepSeekFlashPatch(capabilities)
+                ) {
+                    throw new Error(
+                        "当前 Server 不支持 deepseek-flash 安全关闭思考。为避免产生额外思考费用，本次未发送翻译请求。请先更新 Server 后再试。",
+                    );
+                }
+                if (wantsTableMode && config.tableMode) {
+                    if (supportsTableMode(config.tableMode, capabilities)) {
+                        this.tableFallbackNotices.delete(serverUrl);
+                    } else {
+                        delete requestBody.tableMode;
+                        if (!this.tableFallbackNotices.has(serverUrl)) {
+                            this.tableFallbackNotices.add(serverUrl);
+                            new ztoolkit.ProgressWindow(
+                                getString("operation-progress-title"),
+                                { closeOtherProgressWindows: false },
+                            )
+                                .createLine({
+                                    text: getString(
+                                        "operation-table-native-fallback",
+                                    ),
+                                    type: "default",
+                                })
+                                .show();
+                        }
+                    }
+                } else {
+                    delete requestBody.tableMode;
+                }
+                if (wantsReferenceSkip) {
+                    if (supportsReferenceSkip(capabilities)) {
+                        this.referenceFallbackNotices.delete(serverUrl);
+                    } else {
+                        delete requestBody.skipReferences;
+                        if (!this.referenceFallbackNotices.has(serverUrl)) {
+                            this.referenceFallbackNotices.add(serverUrl);
+                            new ztoolkit.ProgressWindow(
+                                getString("operation-progress-title"),
+                                { closeOtherProgressWindows: false },
+                            )
+                                .createLine({
+                                    text: getString(
+                                        "operation-reference-native-fallback",
+                                    ),
+                                    type: "default",
+                                })
+                                .show();
+                        }
+                    }
+                } else {
+                    delete requestBody.skipReferences;
+                }
+            } else {
+                delete requestBody.tableMode;
+                delete requestBody.skipReferences;
+            }
             // 如果有激活的 LLM API 配置，添加到请求中
             if (llmApiConfig) {
                 requestBody.llm_api = llmApiConfig;
@@ -386,7 +597,7 @@ export class PDF2zhHelperFactory {
                     extraDataKeys: Object.keys(llmApiConfig.extraData || {}),
                 });
             }
-            const response = await fetch(`${config.serverUrl}/${endpoint}`, {
+            const options = {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
@@ -395,9 +606,19 @@ export class PDF2zhHelperFactory {
                     "X-PDF2zh-Plugin-Version": pluginVersion,
                 },
                 body: JSON.stringify(requestBody),
-                cache: "no-store",
-            });
-            const text = await response.text();
+                cache: "no-store" as RequestCache,
+            };
+            const { response, text } = await withServerTransport(
+                config.serverUrl,
+                "submit",
+                async () => {
+                    const response = await fetch(
+                        `${this.normalizeServerUrl(config.serverUrl)}/${endpoint}`,
+                        options,
+                    );
+                    return { response, text: await response.text() };
+                },
+            );
             let result: {
                 status?: string;
                 message?: string;
@@ -408,11 +629,12 @@ export class PDF2zhHelperFactory {
                 result = this.parseServerPayload(text);
             } catch (error) {
                 ztoolkit.log(`response`, response, text);
-                throw new Error(
-                    text ||
-                        (error instanceof Error
-                            ? error.message
-                            : `服务器返回错误 HTTP ${response.status}`),
+                throw new ServerRequestError(
+                    response.ok ? "unexpected-response" : "http",
+                    config.serverUrl,
+                    "submit",
+                    `HTTP ${response.status}`,
+                    response.status,
                 );
             }
             if (
@@ -421,9 +643,30 @@ export class PDF2zhHelperFactory {
                 result.status === "failed"
             ) {
                 ztoolkit.log(`response`, response, result);
-                throw new Error(result.message || "服务器返回错误");
+                if (result.message)
+                    throw new Error(presentableError(result.message));
+                throw new ServerRequestError(
+                    "http",
+                    config.serverUrl,
+                    "submit",
+                    `HTTP ${response.status}`,
+                    response.status,
+                );
             }
+            this.notifyServerWarnings(result, config);
             const taskId = this.taskIdFromPayload(result);
+            if (
+                !taskId &&
+                result.status !== "accepted" &&
+                result.status !== "success"
+            ) {
+                throw new ServerRequestError(
+                    "unexpected-response",
+                    config.serverUrl,
+                    "submit",
+                    "Unexpected task response",
+                );
+            }
             if (
                 result.status === "accepted" ||
                 (taskId && result.status !== "success")
@@ -455,6 +698,30 @@ export class PDF2zhHelperFactory {
         });
     }
 
+    static notifyServerWarnings(
+        payload: Record<string, unknown>,
+        config: ServerConfig,
+    ) {
+        const warnings = this.stringList(payload.warnings);
+        if (!warnings.length) {
+            return;
+        }
+        const serverUrl = this.normalizeServerUrl(config.serverUrl);
+        for (const warning of warnings) {
+            const noticeKey = `${serverUrl}|${warning}`;
+            if (this.serverWarningsShown.has(noticeKey)) {
+                continue;
+            }
+            this.serverWarningsShown.add(noticeKey);
+            ztoolkit.log(`[server warning] ${warning}`);
+            new ztoolkit.ProgressWindow(getString("operation-progress-title"), {
+                closeOtherProgressWindows: false,
+            })
+                .createLine({ text: warning, type: "fail" })
+                .show();
+        }
+    }
+
     static parseServerPayload(text: string): {
         status?: string;
         message?: string;
@@ -466,7 +733,11 @@ export class PDF2zhHelperFactory {
         if (!trimmed) {
             throw new Error("服务器返回为空");
         }
-        return JSON.parse(trimmed) as {
+        const payload = JSON.parse(trimmed);
+        if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+            throw new Error("Expected a task response object");
+        }
+        return payload as {
             status?: string;
             message?: string;
             taskId?: string;
@@ -521,8 +792,13 @@ export class PDF2zhHelperFactory {
         if (failed) {
             return {
                 status: "error",
-                message: String(
-                    nested?.message || task.error || task.message || "翻译失败",
+                message: presentableError(
+                    String(
+                        nested?.message ||
+                            task.error ||
+                            task.message ||
+                            "翻译失败",
+                    ),
                 ),
             };
         }
@@ -557,7 +833,7 @@ export class PDF2zhHelperFactory {
     static async fetchTaskRecord(
         config: ServerConfig,
         taskId: string,
-        exact: boolean,
+        exact = false,
     ): Promise<Record<string, unknown> | undefined> {
         const base = this.normalizeServerUrl(config.serverUrl);
         const get = async (url: string) =>
@@ -580,17 +856,51 @@ export class PDF2zhHelperFactory {
             return res.response.task;
         }
         // Older servers publish separate lists. A network error differs from two valid empty lists.
-        for (const name of ["tasks", "history"]) {
-            const res = await get("/api/" + name);
-            const entries = res.response?.[name];
-            if (res.status !== 200 || !Array.isArray(entries))
-                throw new Error("Invalid task list");
-            const task = entries.find(
-                (entry) => this.taskIdFromPayload(entry) === taskId,
+        const readRecords = async (kind: "tasks" | "history") => {
+            const response = await withServerTransport(base, "poll", () =>
+                axios.get(`${base}/api/${kind}`, {
+                    timeout: 10_000,
+                    validateStatus: () => true,
+                    headers: { "Cache-Control": "no-cache" },
+                }),
             );
-            if (task) return task;
+            // Older Servers may expose history without the active-task route.
+            if (kind === "tasks" && response.status === 404) return [];
+            if (response.status < 200 || response.status >= 300) {
+                throw new ServerRequestError(
+                    "http",
+                    base,
+                    "poll",
+                    `HTTP ${response.status}`,
+                    response.status,
+                );
+            }
+            if (!Array.isArray(response.data?.[kind])) {
+                throw new ServerRequestError(
+                    "unexpected-response",
+                    base,
+                    "poll",
+                    "Unexpected task list response",
+                );
+            }
+            return response.data[kind] as Array<Record<string, unknown>>;
+        };
+        try {
+            const tasks = await readRecords("tasks");
+            const matched = tasks.find(
+                (task) => this.taskIdFromPayload(task) === taskId,
+            );
+            if (matched) {
+                return matched;
+            }
+            const history = await readRecords("history");
+            return history.find(
+                (task) => this.taskIdFromPayload(task) === taskId,
+            );
+        } catch (error) {
+            ztoolkit.log("读取翻译任务状态失败:", error);
+            throw error;
         }
-        return undefined;
     }
 
     static async waitForAcceptedTask(
@@ -617,11 +927,20 @@ export class PDF2zhHelperFactory {
                         state === "offline" ? "task-offline" : "task-missing",
                     ),
                 (ms) => Zotero.Promise.delay(ms),
+                Date.now,
+                (error, attempts) =>
+                    exactStatus ||
+                    (attempts < 3 &&
+                        error instanceof ServerRequestError &&
+                        (error.kind === "timeout" ||
+                            error.kind === "unreachable")),
             );
             const payload = this.completedTaskPayload(task, taskId);
             if (payload) {
                 if (payload.status === "error") {
-                    throw new Error(payload.message || "翻译失败");
+                    throw new Error(
+                        presentableError(payload.message || "翻译失败"),
+                    );
                 }
                 const files = this.stringList(payload.fileList);
                 ztoolkit.log(
@@ -707,9 +1026,7 @@ export class PDF2zhHelperFactory {
                 attached++;
             } catch (error) {
                 ztoolkit.log(`处理文件 ${fileName} 时出错:`, error);
-                errors.push(
-                    error instanceof Error ? error : new Error(String(error)),
-                );
+                errors.push(new Error(this.userFacingError(error)));
             }
         }
         if (errors.length > 0) {
@@ -828,23 +1145,7 @@ export class PDF2zhHelperFactory {
     // *************** PDF文件类型管理 ***************
     // 这段逻辑应该放到server里面, 不需要在插件中
     static getFileType(fileName: string): string {
-        if (fileName.indexOf("mono.pdf") != -1) {
-            return PDFType.MONO;
-        } else if (fileName.indexOf("dual.pdf") != -1) {
-            return PDFType.DUAL;
-        } else if (fileName.indexOf("mono-cut.pdf") != -1) {
-            return PDFType.MONO_CUT;
-        } else if (fileName.indexOf("dual-cut.pdf") != -1) {
-            return PDFType.DUAL_CUT;
-        } else if (fileName.indexOf("crop-compare.pdf") != -1) {
-            return PDFType.CROP_COMPARE;
-        } else if (fileName.indexOf("compare.pdf") != -1) {
-            return PDFType.COMPARE;
-        } else if (fileName.indexOf("cut.pdf") != -1) {
-            return PDFType.ORIGIN_CUT;
-        } else {
-            return PDFType.ORIGIN;
-        }
+        return classifyPDFFileName(fileName);
     }
 
     // ************* 从 Server.py 获取PDF文件 *************
@@ -866,11 +1167,23 @@ export class PDF2zhHelperFactory {
         taskId?: string,
     ): Promise<Uint8Array> {
         const url = this.translatedFileUrl(config.serverUrl, fileName, taskId);
-        const response = await fetch(url, { method: "GET" });
-        if (!response.ok) {
-            throw new Error(`下载失败 HTTP ${response.status}: ${fileName}`);
-        }
-        const buffer = await response.arrayBuffer();
+        const buffer = await withServerTransport(
+            config.serverUrl,
+            "download",
+            async () => {
+                const response = await fetch(url, { method: "GET" });
+                if (!response.ok) {
+                    throw new ServerRequestError(
+                        "http",
+                        config.serverUrl,
+                        "download",
+                        `HTTP ${response.status}`,
+                        response.status,
+                    );
+                }
+                return response.arrayBuffer();
+            },
+        );
         if (!buffer || buffer.byteLength === 0) {
             throw new Error(`下载文件为空: ${fileName}`);
         }
@@ -954,6 +1267,7 @@ export class PDF2zhHelperFactory {
         const service =
             config.engine == "pdf2zh" ? config.service : config.next_service;
         const bytes = await IOUtils.read(localPath);
+        validatePDFBytes(bytes, fileName);
         const tempPath = await this.writeTempPdf(bytes);
         try {
             const attached = await this.addAttachment({
@@ -1085,11 +1399,17 @@ export class PDF2zhHelperFactory {
         // Zotero host (notably Windows). Sanitize using Zotero's own rules
         // before using the name in storage or as the attachment title.
         const leafName = this.safeStorageLeafName(fileName);
-        let newTitle = service + "-" + type;
-        const shortTitle = targetItem.getField("shortTitle");
-        if (shortTitle && shortTitle.length > 0) {
-            newTitle = shortTitle + "-" + service + "-" + type;
-        }
+        // 标题格式 (#310): 短标题 / 标题前缀-年份 / 完整标题 / 自定义模板。
+        const newTitle = buildAttachmentTitle({
+            title: targetItem.getField("title") || "",
+            shortTitle: targetItem.getField("shortTitle") || "",
+            date: targetItem.getField("date") || "",
+            service,
+            type,
+            style: getPref("renameStyle")?.toString() || "shortTitle",
+            prefixLength: Number(getPref("renamePrefixLength")) || 20,
+            template: getPref("renameTemplate")?.toString() || "",
+        });
         const attachKey = `${parentItemID ?? "none"}::${service}::${type}::${leafName}`;
         if (attachKeys.has(attachKey)) {
             ztoolkit.log(`跳过本轮重复附件: ${newTitle}`);
@@ -1130,7 +1450,7 @@ export class PDF2zhHelperFactory {
 
     // ************* Config *************
     static getServerConfig(): ServerConfig {
-        return {
+        const config: ServerConfig = {
             serverUrl: getPref("new_serverip")?.toString() || "",
 
             service: getPref("service")?.toString() || "",
@@ -1173,12 +1493,21 @@ export class PDF2zhHelperFactory {
             skipClean: getPref("skipClean")?.toString() || "",
             disableRichTextTranslate:
                 getPref("disableRichTextTranslate")?.toString() || "",
+            mathCompatibility:
+                getPref("mathCompatibility")?.toString() || "false",
             enhanceCompatibility:
                 getPref("enhanceCompatibility")?.toString() || "",
             translateTableText: getPref("translateTableText")?.toString() || "",
+            skipReferences: getPref("skipReferences") === true ? "true" : "",
+            tableMode: tableModeFromPref(
+                getPref("prettierTables"),
+                getPref("translateTableText"),
+            ),
+            ignoreCache: getPref("ignoreCache") === true ? "true" : "",
             onlyIncludeTranslatedPage:
                 getPref("onlyIncludeTranslatedPage")?.toString() || "",
         };
+        return translationConfig(config, getPref);
     }
 
     static getActiveLLMApiConfig(service: string): any {
@@ -1194,6 +1523,8 @@ export class PDF2zhHelperFactory {
                     service: llmApi.service,
                     model: llmApi.model,
                     apiKey: llmApi.apiKey,
+                    apiType: llmApi.apiType,
+                    configMode: "replace",
                     apiUrl: llmApi.apiUrl,
                     extraData: llmApi.extraData || {},
                 };
@@ -1261,6 +1592,23 @@ export class PDF2zhHelperFactory {
     static getCollections(item: Zotero.Item): number[] | undefined {
         const collections = item.getCollections();
         return collections.length > 0 ? [collections[0]] : undefined;
+    }
+}
+
+/**
+ * 让 Zotero 进度窗口重新按内容自适应高度。
+ * Zotero 只在窗口创建/移动时 sizeToContent, 行文字增长(长文件名换行、
+ * 错误信息追加)后窗口不会跟着长, 底部内容会被裁掉。
+ */
+function resizeProgressWindow(helper: any): void {
+    try {
+        const line = helper?.lines?.[0];
+        const domWindow = (line as any)?._hbox?.ownerGlobal;
+        if (domWindow?.sizeToContent) {
+            domWindow.sizeToContent();
+        }
+    } catch {
+        // 内部结构变化时静默跳过, 不影响翻译流程
     }
 }
 
@@ -1341,7 +1689,9 @@ class JobProgressPopup {
             const window = new ztoolkit.ProgressWindow(
                 getString("operation-progress-title"),
                 {
-                    closeOnClick: false,
+                    // 允许点击关闭: 防止异常路径下弹窗永驻且无法交互;
+                    // 任务继续时后续更新会重新 show()。
+                    closeOnClick: true,
                     closeTime: -1,
                     closeOtherProgressWindows: false,
                 },
@@ -1363,6 +1713,7 @@ class JobProgressPopup {
         }
         this.window.createLine(line);
         JobProgressPopup.shared.lineCount += 1;
+        resizeProgressWindow(this.window);
     }
 
     private changeLine(
@@ -1375,6 +1726,7 @@ class JobProgressPopup {
         try {
             this.window.changeLine({ idx, ...line });
             this.window.show();
+            resizeProgressWindow(this.window);
         } catch (error) {
             ztoolkit.log("更新进度窗口失败:", error);
         }

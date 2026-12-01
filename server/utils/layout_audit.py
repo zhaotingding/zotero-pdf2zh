@@ -17,7 +17,7 @@ from utils.compound_math import (
     math_words_only,
 )
 from utils.inline_script_audit import misplaced_scripts
-from utils.table_layout import header_offsets, rules_match, table_features
+from utils.table_audit import header_offsets, rules_match, table_features
 from utils.text_layout import latin_words
 from utils.vector_figures import CAPTION, _lines
 

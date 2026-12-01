@@ -43,10 +43,10 @@ mkdir zotero-pdf2zh && cd zotero-pdf2zh
 
 # 2. 下载 Docker 配置文件
 # 如果 wget 下载失败，可以点击链接手动下载，并放入 zotero-pdf2zh 文件夹
-# - docker-compose.yaml: https://raw.githubusercontent.com/guaguastandup/zotero-pdf2zh/main/docker2/docker-compose.yaml
-# - Dockerfile: https://raw.githubusercontent.com/guaguastandup/zotero-pdf2zh/main/docker2/Dockerfile
-wget https://raw.githubusercontent.com/guaguastandup/zotero-pdf2zh/main/docker2/docker-compose.yaml
-wget https://raw.githubusercontent.com/guaguastandup/zotero-pdf2zh/main/docker2/Dockerfile
+# - docker-compose.yaml: https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/docker2/docker-compose.yaml
+# - Dockerfile: https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/docker2/Dockerfile
+wget https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/docker2/docker-compose.yaml
+wget https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/docker2/Dockerfile
 
 # 3. 创建用于存放翻译文件的文件夹
 mkdir -p zotero-pdf2zh/translated
@@ -97,7 +97,7 @@ docker compose up -d
 
 ## 第五步：插件安装和设置
 
-参见[README.md](https://github.com/guaguastandup/zotero-pdf2zh/blob/main/README.md)(#第四步-下载并安装插件)，步骤完全一致。
+参见[README.md](https://github.com/zhaotingding/zotero-pdf2zh/blob/main/README.md)(#第四步-下载并安装插件)，步骤完全一致。
 
 ---
 
@@ -114,9 +114,9 @@ docker compose up -d
 1.  额外下载 `docker-compose.dev.yaml` 和 `server` 文件夹。
     ```shell
     # 下载 dev 配置文件
-    wget https://raw.githubusercontent.com/guaguastandup/zotero-pdf2zh/main/docker2/docker-compose.dev.yaml
+    wget https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/docker2/docker-compose.dev.yaml
     # 下载并解压 server 文件夹
-    wget https://github.com/guaguastandup/zotero-pdf2zh/releases/download/v4.0.0/server.zip
+    wget https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/server.zip
     unzip server.zip
     ```
 2.  使用 `-f` 参数指定配置文件启动：
@@ -210,3 +210,17 @@ ports:
 </details>
 
 ---
+
+## 手动更新
+
+此部署将引擎放在 Server 镜像内，与 `docker/` 的子容器方案不同。
+等待任务结束，在本目录执行以下命令，无需连接容器 stdin：
+
+```sh
+docker compose build --pull --no-cache zotero-pdf2zh-v3 && docker compose up -d --no-deps --no-build zotero-pdf2zh-v3
+```
+
+Windows PowerShell 5 不支持 `&&`，请分开执行，确认构建成功后再执行 `up`。
+更新沿用 Compose 的 SERVER_URL 和基础镜像配置，不覆盖挂载的结果文件。
+自定义服务名需替换命令中的名称。配置文件需显式挂载到 `/app/server/config` 才能跨重建保留。
+不要用 `down -v` 更新，也不要在容器内交互覆盖源码。

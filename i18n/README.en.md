@@ -12,7 +12,7 @@
 
 Use [PDF2zh](https://github.com/Byaidu/PDFMathTranslate) and [PDF2zh_next](https://github.com/PDFMathTranslate/PDFMathTranslate-next) in Zotero for PDF translation
 
-Version v4.0.0 | [Old version v2.4.3](./2.4.3%20version/README.md)
+Version v4.0.0 | [Old version v2.4.3](https://github.com/guaguastandup/zotero-pdf2zh/tree/archive/v2.4.3/2.4.3%20version)
 
 **📝 Available Languages:** [English](README.en.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Italiano](README.it.md) | [Français](README.fr.md)
 
@@ -80,7 +80,7 @@ conda --version
 mkdir zotero-pdf2zh && cd zotero-pdf2zh
 
 # 2. Download and extract server folder
-wget https://raw.githubusercontent.com/guaguastandup/zotero-pdf2zh/refs/heads/main/server.zip
+wget https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/refs/heads/main/server.zip
 unzip server.zip
 
 # 3. Enter server folder
@@ -141,7 +141,7 @@ The translation function depends on this Python script, **you need to keep the s
 - Python version: 3.12
 - Auto install dependencies: Enabled
 - Auto check updates: Enabled
-- Update source: gitee
+  - `--update_source=github` · https://github.com/zhaotingding/zotero-pdf2zh/tree/main
 - Port: 8890
 - Mirror source: USTC
 
@@ -152,13 +152,13 @@ The translation function depends on this Python script, **you need to keep the s
 | Basic startup | Default configuration | `python server.py` |
 | `--port` | Change port number | `python server.py --port=9999` |
 | `--check_update` | Auto check for updates | `python server.py --check_update=False` |
-| `--update_source` | Update source selection | `python server.py --update_source="github"` |
+| `--update_source` | `github` | This fork’s main branch |
 | `--enable_mirror` | Mirror acceleration | `python server.py --enable_mirror=False` |
 | `--mirror_source` | Custom mirror source | `python server.py --mirror_source="URL"` |
 | `--enable_winexe` | Windows exe mode | `python server.py --enable_winexe=True --winexe_path='PATH'` |
 
 ::: tip Note
-- update_source options: `github` / `gitee` (default)
+- `--update_source=github` · zhaotingding/zotero-pdf2zh
 - mirror_source default: USTC mirror
 :::
 
@@ -166,11 +166,11 @@ The translation function depends on this Python script, **you need to keep the s
 
 - If using uv method, don't move server folder or rename it after installation (affects virtual environment path).
 - If using conda method, virtual environment is stored in conda's envs directory, server folder can be safely moved.
-- If update check fails on startup, switch update source based on network: `python server.py --update_source="gitee"` or `python server.py --update_source="github"`
+  - `--update_source=github` · https://github.com/zhaotingding/zotero-pdf2zh/tree/main
 
 ## Step 4: Download and Install Plugin
 
-Download v4.0.0 [here](https://github.com/guaguastandup/zotero-pdf2zh/releases/download/v4.0.0/zotero-pdf-2-zh.xpi)
+Download v4.0.0 [here](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/zotero-pdf-2-zh-v4.1.8.xpi)
 
 In Zotero, open "Tools → Plugins", drag the xpi file to install. Restart Zotero if needed.
 
@@ -179,6 +179,8 @@ In Zotero, open "Tools → Plugins", drag the xpi file to install. Restart Zoter
 **Configuration Options**
 
 - Switch between `pdf2zh`/`pdf2zh_next` translation engines
+
+- Optionally use [Wenyi](../docs/en/guide/configuration.md#wenyi-engine-first-version) for complete-PDF, monolingual translation.
 
 **Translation Engine Comparison**
 

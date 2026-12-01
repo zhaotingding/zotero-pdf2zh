@@ -57,6 +57,13 @@ function runZotero(
             getString: (id: string, opts?: any) =>
                 [id, ...Object.values(opts?.args || {})].join(" "),
         },
+        "./pdf2zhServerErrors": {
+            normalizeServerAddress: (url: string) => url,
+            probeServerHealth: async (url: string) => ({
+                serverUrl: url,
+                version: "4.1.8",
+            }),
+        },
         "./pdf2zhLocalService": { ensureTranslationService: async () => {} },
         "./pdf2zhHelper": {},
     };
@@ -78,11 +85,16 @@ function runZotero(
         );
         return exports;
     }
+    load("pdf2zhAttachmentUtils");
     load("pdf2zhTypes");
     load("pdf2zhFileProcessor");
     const helper = load("pdf2zhHelper").PDF2zhHelperFactory;
     helper.validatePDFAttachment = (item: any) => item.name;
-    helper.getServerConfig = () => ({ dualMode: "LR" });
+    helper.getServerConfig = () => ({
+        dualMode: "LR",
+        serverUrl: "http://127.0.0.1:8890",
+        engine: "pdf2zh_next",
+    });
     helper.prepareFileData = (item: any) => item;
     helper.sendRequest = (item: any) =>
         helper.completedTaskPayload(

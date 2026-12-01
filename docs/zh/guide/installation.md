@@ -18,7 +18,7 @@
 请从 GitHub Release 下载 `server.zip`，不要再使用仓库 `main` 分支中的静态 zip：
 
 ```text
-https://github.com/guaguastandup/zotero-pdf2zh/releases/latest/download/server.zip
+https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/server.zip
 ```
 
 下载后解压，目录结构应为：
@@ -128,7 +128,7 @@ python server.py --host 0.0.0.0
 → 验证
 ```
 
-不要再创建 staging / backup 环境。选择 `N` 后，旧环境仍可继续使用它原本支持的功能。DeepSeek V4 默认不思考，旧 runtime 可以继续翻译；如果以后手动开启思考，Server 会在 API 请求前检查 runtime 是否支持。
+不要再创建 staging / backup 环境。选择 `N` 后，旧环境仍可继续使用它支持的其他功能。DeepSeek V4 的开启和关闭思考都需要运行时支持；Server 会在 API 请求前检查，不支持时提示更新。
 
 如果以后想主动重试更新：
 
@@ -174,7 +174,7 @@ python server.py --enable_venv=False
 最新 XPI：
 
 ```text
-https://github.com/guaguastandup/zotero-pdf2zh/releases/latest/download/zotero-pdf-2-zh.xpi
+https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/zotero-pdf-2-zh-v4.1.8.xpi
 ```
 
 安装步骤：
@@ -194,7 +194,7 @@ https://github.com/guaguastandup/zotero-pdf2zh/releases/latest/download/zotero-p
 | `--enable_venv` | `True` | 启用托管翻译环境 |
 | `--env_tool` | `auto` | 沿用已有 uv/conda；新环境优先 uv |
 | `--check_update` | `True` | 启动时检查 Server 更新 |
-| `--update_source` | `gitee` | 优先更新源；GitHub 与 Gitee 都会尝试 |
+| `--update_source` | `github` | 个人版从本仓库 main 更新。 |
 | `--enable_mirror` | `True` | 启用 Python 包下载源优化 |
 | `--skip_install` | `False` | 是否禁止自动创建/修复翻译环境 |
 
@@ -225,7 +225,7 @@ Windows 用户也可以使用 `pdf2zh_next` 上游提供的 standalone exe，并
 python server.py --enable_winexe=True --winexe_path="<pdf2zh.exe 路径>"
 ```
 
-standalone exe 的版本需要自行维护。DeepSeek V4 默认不思考时旧 exe 仍可翻译；只有手动开启思考时才会检查 exe 是否支持。
+standalone exe 的版本需要自行维护。DeepSeek V4 的开启和关闭思考都需要 exe 支持相应参数；不支持时会在 API 调用前停止并提示更新。
 
 ## 注意事项
 

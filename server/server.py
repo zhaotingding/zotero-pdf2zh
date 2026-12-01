@@ -5,19 +5,21 @@ import os
 from flask import Flask, request, jsonify, send_file, Response
 from werkzeug.serving import WSGIRequestHandler
 import base64
+import functools
 import subprocess
 import json, toml
 import shutil
 from pypdf import PdfReader
 from utils.venv import VirtualEnvManager
 from utils.environment_lifecycle import (
+    ENGINE_ENV_NAMES,
     find_existing_environment,
     format_versions,
     pdf2zh_next_meets_minimum,
     read_versions,
 )
-from utils.config import Config
-from utils.config_map import pdf2zh_next_service_aliases
+from utils.config import Config, clear_saved_credential
+from utils.glossary_upload import temporary_glossary, validate_glossary_csv
 from utils.config_migration import prepare_config_files
 from utils.cropper import Cropper
 from utils.auto_outline import add_review_bookmarks, attach_outlines
@@ -42,10 +44,77 @@ from tempfile import TemporaryDirectory
 from utils.job_worker import run_isolated  # 用于记录任务开始/结束时间
 # 导入自动更新模块
 from utils.auto_update import check_for_updates, fetch_and_show_notices, perform_update_optimized
+from utils.update_interaction import source_update_requested, update_mode
 # 导入任务管理器（用于 index.html 前端进度显示）
 from utils.task_manager import task_manager
+from utils.error_catalog import classify_error_blob
+from utils.execute import recent_engine_output
+from utils.execute import engine_tail_for_error
+from utils.execute import clear_engine_tail
 # 导入带进度解析的命令执行器
 from utils.execute import execute_with_progress
+from utils.table_mode import TABLE_MODES, validate_table_runtime
+from utils.pdf2zh_font_retry import execute_legacy_pdf_with_font_fallback
+from utils.wenyi import WenyiAdapter
+from utils.wenyi_runtime import ManagedWenyiRuntime
+from utils.wenyi_paths import WenyiPaths
+
+# =====================================================# 终端进度行: 同一消息原位刷新; 旧 cmd.exe 降级为空格填充
+# ============================================================
+_ansi_support = None
+
+def _terminal_ansi_ok():
+    """Lazy: macOS/Linux 恒 True; Windows 尝试启用 VT 处理。"""
+    global _ansi_support
+    if _ansi_support is not None:
+        return _ansi_support
+    import platform
+    if platform.system() != 'Windows':
+        _ansi_support = True
+    else:
+        try:
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+            mode = ctypes.c_uint32()
+            if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+                kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+                _ansi_support = True
+            else:
+                _ansi_support = False
+        except Exception:
+            _ansi_support = False
+    return _ansi_support
+
+class _ProgressLine:
+    """One-line progress that refreshes in place (or space-pads on old cmd.exe)."""
+
+    def __init__(self):
+        self._prev_len = 0
+        self._prev_msg = ''
+        self._active = False
+
+    def write(self, text, message):
+        if message != self._prev_msg and self._active:
+            sys.stdout.write('\n')
+            sys.stdout.flush()
+        if _terminal_ansi_ok():
+            sys.stdout.write(f"\r\033[K{text}")
+        else:
+            # 旧 cmd.exe: 用空格覆盖前一行可能更长的残留字符
+            padding = ' ' * max(0, self._prev_len - len(text))
+            sys.stdout.write(f"\r{text}{padding}")
+        sys.stdout.flush()
+        self._prev_len = len(text)
+        self._prev_msg = message
+        self._active = True
+
+    def finish(self):
+        if self._active:
+            sys.stdout.write('\n')
+            sys.stdout.flush()
+            self._active = False
+
 
 _VALUE_ERROR_RE = re.compile(r'(?m)^ValueError:\s*(?P<msg>.+)$')
 
@@ -79,10 +148,7 @@ config_path = { # 配置文件路径
 }
 
 ######### venv config #########
-venv_name = { # venv名称
-    pdf2zh:      'zotero-pdf2zh-venv',
-    pdf2zh_next: 'zotero-pdf2zh-next-venv',
-}
+venv_name = ENGINE_ENV_NAMES.copy()
 
 default_env_tool = 'auto' # 自动沿用已有 uv/conda；新环境优先 uv
 enable_venv = True
@@ -137,6 +203,26 @@ class PDFTranslator:
         if args.enable_venv and environment is None:
             self.env_manager = VirtualEnvManager(config_path[venv], venv_name, args.env_tool, args.enable_mirror, args.skip_install, args.mirror_source)
         self.cropper = Cropper()
+        python = getattr(args, 'wenyi_python', None)
+        bridge_url = getattr(args, 'wenyi_bridge_url', None)
+        wenyi_paths = WenyiPaths.resolve(
+            getattr(args, 'wenyi_data_dir', None), getattr(args, 'wenyi_cache_dir', None),
+        )
+        runtime = (
+            ManagedWenyiRuntime(
+                self.env_manager, wenyi_paths.runtime,
+                session_root=wenyi_paths.sessions, cache_root=wenyi_paths.cache,
+                bridge_url=bridge_url,
+            )
+            if args.enable_venv and not python else None
+        )
+        self.wenyi = WenyiAdapter(
+            wenyi_paths.tasks, output_folder,
+            state_root=wenyi_paths.translations, cache_root=wenyi_paths.cache, python=python,
+            bridge_url=bridge_url or 'http://127.0.0.1:8765',
+            timeout=getattr(args, 'wenyi_timeout', 10800),
+            runtime=runtime,
+        )
         self.setup_routes()
 
     def setup_routes(self):
@@ -168,8 +254,12 @@ class PDFTranslator:
         self.app.add_url_rule('/api/history', 'history', self.get_history)
         self.app.add_url_rule('/api/tasks', 'tasks', self.get_tasks)
         self.app.add_url_rule('/api/tasks/<task_id>', 'task', self.get_task)
+        # 取消任务: 目前实装 wenyi(停共享 bridge 即终止全部 wenyi 任务); 其他引擎暂不支持
+        self.app.add_url_rule('/api/task/cancel', 'task_cancel', self.task_cancel, methods=['POST'])
         # 新增：配置信息 API - 供 index.html 前端显示当前服务配置
         self.app.add_url_rule('/api/config', 'config', self.get_config)
+        # 新增：清除某个服务保存在配置文件里的 API Key（插件删除 LLM API 配置时调用）
+        self.app.add_url_rule('/api/llm-api/clear', 'llm_api_clear', self.llm_api_clear, methods=['POST'])
         # 新增：favicon 路由
         self.app.add_url_rule('/favicon.svg', 'favicon', self.favicon)
         # 新增：提示音音频路由
@@ -189,6 +279,13 @@ class PDFTranslator:
             'serverFile': os.path.abspath(__file__),
             'sourceRevision': os.environ.get('ZOTERO_PDF2ZH_SOURCE_REVISION'),
             'outputDir': os.path.abspath(output_folder),
+            'tableModes': list(TABLE_MODES),
+            'referenceSkip': True,  # Protocol support; engine version checked per job.
+            'deepseekFlashThinkingPatch': True,  # Runtime validated per job.
+            'engines': ['pdf2zh', 'pdf2zh_next', 'wenyi'],  # Runtime validated per job.
+            'supportsGlossaryUpload': True,
+            'customServices': True,
+            'requestScopedConfig': True,
         }), 200
 
     ##################################################################
@@ -241,6 +338,24 @@ class PDFTranslator:
             return jsonify({"status": "missing"}), 404
         return jsonify({"status": "success", "task": task})
 
+
+    def task_cancel(self):
+        data = request.get_json(silent=True) or {}
+        task_id = str(data.get('taskId') or '').strip()
+        if not task_id:
+            return jsonify({'status': 'error', 'message': 'taskId is required'}), 400
+        task = task_manager.get_task(task_id)
+        if not task:
+            return jsonify({'status': 'error', 'message': 'task not found'}), 404
+        if task.get('engine') != 'wenyi':
+            return jsonify({
+                'status': 'error',
+                'message': '当前引擎暂不支持取消; wenyi 引擎可取消(只停止该任务自己的进程)',
+            }), 400
+        cancelled = task_manager.cancel_task(task_id)
+        return jsonify({'status': 'success' if cancelled else 'error',
+                        'message': '已取消' if cancelled else '任务已结束, 无法取消'}), 200 if cancelled else 409
+
     def get_tasks(self):
         return jsonify({'status': 'success', 'tasks': task_manager.get_active_tasks_list()})
 
@@ -259,6 +374,27 @@ class PDFTranslator:
             'enable_winexe': args.enable_winexe,
         }
         return jsonify({'status': 'success', 'config': config_info})
+
+    ##################################################################
+    # 清除已保存的密钥 API /api/llm-api/clear
+    # 插件删除 LLM API 配置后调用，避免 server 继续复用 config 文件里的旧 Key
+    ##################################################################
+    def llm_api_clear(self):
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({'status': 'error', 'message': 'Invalid JSON request'}), 400
+        service = str(data.get('service') or '').strip()
+        if not service:
+            return jsonify({'status': 'error', 'message': 'service is required'}), 400
+        cleared = []
+        for engine in (pdf2zh, pdf2zh_next):
+            try:
+                if clear_saved_credential(config_path.get(engine), engine, service):
+                    cleared.append(engine)
+            except Exception as exc:
+                print(f"⚠️ 清除 {engine} 中 {service} 保存的密钥失败: {exc}")
+        print(f"🧹 /api/llm-api/clear service={service} cleared={cleared}")
+        return jsonify({'status': 'success', 'service': service, 'cleared': cleared}), 200
 
     ##################################################################
     # Favicon 路由
@@ -296,14 +432,25 @@ class PDFTranslator:
             raise ValueError("Only PDF uploads are accepted")
         return name
 
-    def process_request(self):
+    def process_request(self, task_id=None):
         data = request.get_json(silent=True)
         if not isinstance(data, dict):
             raise ValueError("Invalid JSON request")
         config = Config(data)
+        # 插件未下发 API Key 时会静默复用 config 文件里的旧 Key，这里提前提示。
+        config.detect_saved_credential_reuse(config_path.get(config.engine))
+        if 'glossaryCsv' in data:
+            if config.engine != pdf2zh_next:
+                raise ValueError("自定义术语表需要使用 pdf2zh_next 引擎。")
+            config.glossary_csv = validate_glossary_csv(data['glossaryCsv'])
 
+        if config.engine == 'wenyi' and not task_id:
+            raise ValueError("Wenyi v1 supports translation only, not crop or compare operations")
         file_name = self._safe_upload_filename(data.get('fileName'))
-        base = os.path.abspath(output_folder)
+        base = (
+            str(self.wenyi.workspace(task_id))
+            if config.engine == 'wenyi' and task_id else os.path.abspath(output_folder)
+        )
         input_path = os.path.abspath(os.path.join(base, file_name))
         try:
             if os.path.commonpath([base, input_path]) != base:
@@ -381,7 +528,7 @@ class PDFTranslator:
             else:
                 model_name = f'{service} (默认模型)'
 
-        return {
+        task_record = {
             'taskId': task_id,
             'active': True,
             'finished': False,
@@ -394,7 +541,9 @@ class PDFTranslator:
             'status': status,
             'message': '正在初始化...',
             'config': config_summary,
+            'warnings': list(getattr(config, 'warnings', []) or []),
         }
+        return task_record
 
     @staticmethod
     def _truthy_flag(value):
@@ -433,7 +582,10 @@ class PDFTranslator:
             work.cleanup()
             raise
         if self._client_wants_async_job():
-            return jsonify({"status": "accepted", "taskId": task_id, "taskStatus": True}), 200
+            response = {"status": "accepted", "taskId": task_id, "taskStatus": True}
+            if task_info.get("warnings"):
+                response["warnings"] = task_info["warnings"]
+            return jsonify(response), 200
         try:
             return jsonify(future.result()), 200
         except Exception as exc:
@@ -484,6 +636,67 @@ class PDFTranslator:
         finally:
             if not kept:
                 work.cleanup()
+
+    def _start_wenyi_job(self, task_id, task_info, worker, context):
+        # 新插件：POST 立刻 accepted，翻完后按 taskId 取结果，避免 Windows 长连接被掐。
+        # 旧插件：阻塞到完成，再返回 {status: success, fileList, ...}。
+        task_manager.add_task(task_id, task_info)
+        # stopper 只在任务真正入表后注册: 注册在 add_task 之前的话,
+        # 请求校验 400 早退(如对 -mono.pdf 发 wenyi 翻译)不会经过
+        # complete_task, 持有运行时引用的闭包会在注册表里永久泄漏。
+        # wenyi 的取消按任务终止自己的 CLI 进程, 不再关闭共享 bridge。
+        if task_info.get('engine') == 'wenyi':
+            stopper_fn = getattr(getattr(self, 'wenyi', None), 'cancel_task', None)
+            if callable(stopper_fn):
+                task_manager.register_stopper(
+                    task_id, lambda tid=task_id: self.wenyi.cancel_task(tid)
+                )
+        if self._client_wants_async_job():
+            def run():
+                try:
+                    worker()
+                except Exception as exc:
+                    classified = self._classify_exc(exc, task_id=task_id)
+                    user_msg = str(exc)
+                    if classified.get('errorCode') != 'UNKNOWN_ERROR':
+                        # 解读只是附加层: 原始错误必须保留, 便于用户反馈和作者排查。
+                        raw_tail = engine_tail_for_error(3, task_id=task_id).strip()
+                        user_msg = (
+                            f"💡 {classified['userMessage']}\n"
+                            f"(建议: {classified.get('hint', '')})"
+                        )
+                        if raw_tail:
+                            user_msg += f"\n\n[引擎错误] {raw_tail}"
+                        print(f"💡 [Zotero PDF2zh Server] 错误解读: [{classified['errorCode']}] {classified['userMessage']}")
+                    task_manager.complete_task(task_id, 'failed', user_msg, error=str(exc))
+                    self._exception_payload(exc, context=context)
+                finally:
+                    # 尾部缓冲已随异常/完成消费完毕, 释放避免跨任务累积。
+                    clear_engine_tail(task_id)
+
+            threading.Thread(target=run, daemon=True).start()
+            payload = {'status': 'accepted', 'taskId': task_id}
+            warnings = task_info.get('warnings')
+            if warnings:
+                payload['warnings'] = warnings
+            return jsonify(payload), 200
+
+        print(f"ℹ️ [Zotero PDF2zh Server] 旧插件协议：同步等待完成后返回 fileList ({context})")
+        try:
+            payload = worker() or {}
+            if payload.get('status') == 'error':
+                return jsonify(payload), 500
+            if payload.get('status') != 'success':
+                return jsonify({
+                    'status': 'error',
+                    'message': payload.get('message') or '操作失败，请查看详细日志。',
+                }), 500
+            return jsonify(payload), 200
+        except Exception as exc:
+            task_manager.complete_task(task_id, 'failed', str(exc), error=str(exc))
+            return self._handle_exception(exc, context=context)
+        finally:
+            clear_engine_tail(task_id)
 
     def _complete_job_files(self, task_id, paths, message):
         payload = self._success_files_payload(paths)
@@ -581,7 +794,7 @@ class PDFTranslator:
         start_time = datetime.now()
 
         try:
-            input_path, config, contents = self.process_request()
+            input_path, config, contents = self.process_request(task_id)
             infile_type = self.get_filetype(input_path)
             engine = config.engine
             task_info = self._build_task_info(
@@ -597,6 +810,14 @@ class PDFTranslator:
             if producer.startswith("babeldoc") and "translation_generated_by_ai" in producer:
                 return jsonify({"status": "error", "errorType": "TranslatedInput",
                                 "message": "所选附件已经是 PDF2zh 译本，请选择同一文献下的原始 PDF 再翻译。"}), 409
+            if engine == 'wenyi':
+                # Wenyi manages its own persistent workspace and cancellable CLI.
+                Path(input_path).write_bytes(contents)
+                return self._start_wenyi_job(
+                    task_id, task_info,
+                    lambda: self._execute_translate_job(task_id, input_path, config, engine),
+                    '/translate',
+                )
             return self._start_accepted_job(
                 task_id,
                 task_info,
@@ -610,7 +831,19 @@ class PDFTranslator:
             if os.path.exists(filePath):
                 fileList.append(filePath)
 
-        if engine == pdf2zh:
+        if engine == 'wenyi':
+            _line = _ProgressLine()
+            def wenyi_progress(updates):
+                task_manager.update_task(task_id, updates)
+                message = updates.get('message') if isinstance(updates, dict) else None
+                if message:
+                    _line.write(
+                        f"📖 [wenyi {task_id[:8]}] {updates.get('progress', '?')}% {message}",
+                        message,
+                    )
+            fileList = self.wenyi.translate(input_path, config, task_id, wenyi_progress)
+            _line.finish()
+        elif engine == pdf2zh:
             print("🔍 [Zotero PDF2zh Server] PDF2zh 开始翻译文件...")
             fileList = self.translate_pdf(input_path, config, task_id)
             mono_path, dual_path = fileList[0], fileList[1]
@@ -628,7 +861,7 @@ class PDFTranslator:
                 addFileList(fileList, crop_compare_path)
             if config.compare and config.babeldoc == False: # babeldoc不支持compare
                 compare_path = self.get_filename_after_process(dual_path, 'compare', engine)
-                self.cropper.merge_pdf(dual_path, compare_path)
+                self.cropper.merge_pdf(dual_path, compare_path, trans_first=config.trans_first)
                 addFileList(fileList, compare_path)
 
         elif engine == pdf2zh_next:
@@ -706,7 +939,7 @@ class PDFTranslator:
                     self.cropper.merge_pdf(TB_dual_path, compare_path)
                     addFileList(fileList, compare_path)
         else:
-            raise ValueError(f"⚠️ [Zotero PDF2zh Server] 输入了不支持的翻译引擎: {engine}, 目前脚本仅支持: pdf2zh/pdf2zh_next")
+            raise ValueError(f"Unsupported translation engine: {engine}")
 
         existing = [p for p in fileList if os.path.exists(p)]
         missing  = [p for p in fileList if not os.path.exists(p)]
@@ -722,7 +955,8 @@ class PDFTranslator:
             return {'status': 'error', 'message': '操作失败，请查看详细日志。'}
 
         try:
-            attach_outlines(input_path, existing, config, self, engine)
+            if engine in (pdf2zh, pdf2zh_next):
+                attach_outlines(input_path, existing, config, self, engine)
         except Exception:
             print("⚠️ 自动补大纲未完成，仍然返回已经生成的译本。")
             traceback.print_exc()
@@ -758,6 +992,22 @@ class PDFTranslator:
     def _handle_exception(self, exc, status_code=500, context=None):
         return jsonify(self._exception_payload(exc, context=context)), status_code
 
+    @staticmethod
+    def _classify_exc(exc, task_id=None):
+        """从异常（优先引擎 stderr）提取用户可读的错误解读。"""
+        try:
+            blob = ''
+            if isinstance(exc, subprocess.CalledProcessError) and getattr(exc, 'stderr', None):
+                blob = str(exc.stderr)
+            blob = blob or str(exc)
+            # 无产物失败(引擎退出码 0 但没有文件)时, 原始错误只在引擎输出尾部。
+            # 兜底读取必须限定本任务, 并发任务的输出不能混进分类依据。
+            if task_id:
+                blob = f"{blob}\n{recent_engine_output(30, task_id=task_id)}"
+            return classify_error_blob(blob)
+        except Exception:
+            return {'errorCode': 'UNKNOWN_ERROR'}
+
     def _exception_payload(self, exc, context=None):
         if context:
             print(f"⚠️ [Zotero PDF2zh Server] {context} Error: {exc}")
@@ -770,6 +1020,13 @@ class PDFTranslator:
             'ok': False,
             'message': info['message'],
         }
+        # 附加用户可读的错误解读 (#363 类问题: 用户看不懂引擎报错)。
+        classified = self._classify_exc(exc)
+        if classified.get('errorCode') not in (None, '', 'UNKNOWN_ERROR'):
+            payload['errorCode'] = classified['errorCode']
+            payload['userMessage'] = classified['userMessage']
+            payload['hint'] = classified['hint']
+            print(f"💡 [Zotero PDF2zh Server] 错误解读: [{classified['errorCode']}] {classified['userMessage']}")
         error_type = info.get('errorType')
         if error_type:
             payload['errorType'] = error_type
@@ -1015,23 +1272,24 @@ class PDFTranslator:
             task_id, [new_path], f'成功生成 {fileName}'
         )
 
+    # 产物后缀必须以完整分隔符(连字符/点)结尾才算; 长后缀在前防串扰。
+    # 与插件端 classifyPDFFileName 规则保持一致。
+    _PRODUCT_SUFFIXES = (
+        ('-mono-cut.pdf', 'mono-cut'), ('.mono-cut.pdf', 'mono-cut'),
+        ('-dual-cut.pdf', 'dual-cut'), ('.dual-cut.pdf', 'dual-cut'),
+        ('-crop-compare.pdf', 'crop-compare'), ('.crop-compare.pdf', 'crop-compare'),
+        ('-compare.pdf', 'compare'), ('.compare.pdf', 'compare'),
+        ('-cut.pdf', 'origin-cut'), ('.cut.pdf', 'origin-cut'),
+        ('-mono.pdf', 'mono'), ('.mono.pdf', 'mono'),
+        ('-dual.pdf', 'dual'), ('.dual.pdf', 'dual'),
+        ('.lr_dual.pdf', 'dual'), ('.tb_dual.pdf', 'dual'),
+    )
+
     def get_filetype(self, path):
-        name = os.path.basename(str(path))
-        # Check terminal/specific suffixes before generic dual/mono markers.
-        if 'crop-compare.pdf' in name:
-            return 'crop-compare'
-        if 'dual-cut.pdf' in name:
-            return 'dual-cut'
-        if 'mono-cut.pdf' in name:
-            return 'mono-cut'
-        if 'compare.pdf' in name:
-            return 'compare'
-        if name.endswith('.LR_dual.pdf') or name.endswith('.TB_dual.pdf') or 'dual.pdf' in name:
-            return 'dual'
-        if 'mono.pdf' in name:
-            return 'mono'
-        if 'cut.pdf' in name:
-            return 'origin-cut'
+        name = os.path.basename(str(path)).lower()
+        for suffix, filetype in self._PRODUCT_SUFFIXES:
+            if name.endswith(suffix):
+                return filetype
         return 'origin'
 
     def get_dual_mode(self, path, fallback='TB'):
@@ -1110,6 +1368,10 @@ class PDFTranslator:
         return inpath.replace(f'{intype}.pdf', f'{outtype}.pdf')
 
     def translate_pdf(self, input_path, config, task_id=None):
+        with config.runtime_config_file(config_path[pdf2zh]) as runtime_config:
+            return self._translate_pdf(input_path, config, task_id, runtime_config)
+
+    def _translate_pdf(self, input_path, config, task_id, runtime_config):
         # TODO: 如果翻译失败了, 自动执行跳过字体子集化, 并且显示生成的文件的大小
         if config.targetLang == 'zh-CN': # TOFIX, pdf2zh 1.x converter没有通过
             config.targetLang = 'zh'
@@ -1120,9 +1382,10 @@ class PDFTranslator:
             input_path,
             '--t', str(config.thread_num),
             '--output', str(output_folder),
-            '--service', str(config.service),
+            '--service', str(config.engine_service),
             '--lang-in', str(config.sourceLang),
             '--lang-out', str(config.targetLang),
+            '--config', runtime_config,
         ]
 
         if config.skip_last_pages and config.skip_last_pages > 0:
@@ -1135,15 +1398,12 @@ class PDFTranslator:
         if config.babeldoc:
             print("🔍 [Zotero PDF2zh Server] 目前不推荐使用pdf2zh 1.x + babeldoc, 如有需要，请直接使用pdf2zh_next")
             cmd.append('--babeldoc')
-        with config.task_config(config_path[pdf2zh], work_dir=output_folder) as task_file:
-            cmd.extend(['--config', task_file])
-            env_manager = self.env_manager if args.enable_venv else None
-            try:
-                execute_with_progress(cmd, task_id, args, env_manager, config=config)
-            except subprocess.CalledProcessError as e:
-                print(f"⚠️ 翻译失败, 错误信息: {e}, 尝试跳过字体子集化, 重新渲染\n")
-                cmd.append('--skip-subset-fonts')
-                execute_with_progress(cmd, task_id, args, env_manager, config=config)
+        # A font-subset failure can be retried once; unrelated failures (API,
+        # networking, environment) must NOT rerun paid translation requests.
+        execute_legacy_pdf_with_font_fallback(
+            cmd, functools.partial(execute_with_progress, config=config), task_id, args,
+            self.env_manager if args.enable_venv else None,
+        )
         fileName = os.path.splitext(os.path.basename(input_path))[0]
         if config.babeldoc:
             output_path_mono = os.path.join(output_folder, f"{fileName}.{config.targetLang}.mono.pdf")
@@ -1195,23 +1455,27 @@ class PDFTranslator:
         return outputs
 
     def _run_pdf2zh_next(self, input_path, config, task_id=None):
-        if config.service in pdf2zh_next_service_aliases:
-            config.service = pdf2zh_next_service_aliases[config.service]
         with config.task_config(config_path[pdf2zh_next], work_dir=output_folder) as task_file:
-            return self._invoke_pdf2zh_next(input_path, config, task_id, task_file)
+            with temporary_glossary(getattr(config, 'glossary_csv', None)) as glossary_path:
+                return self._invoke_pdf2zh_next(input_path, config, task_id, task_file, glossary_path)
 
-    def _invoke_pdf2zh_next(self, input_path, config, task_id, task_file):
+    def _invoke_pdf2zh_next(self, input_path, config, task_id, task_file, glossary_path=None):
+        validate_table_runtime(
+            config.table_mode, engine=pdf2zh_next,
+            winexe=args.enable_winexe and os.path.exists(args.winexe_path),
+        )
         cmd = [
             pdf2zh_next,
             input_path,
-            '--' + config.service,
+            '--' + config.engine_service,
             '--qps', str(config.qps),
             '--output', str(output_folder),
             '--lang-in', str(config.sourceLang),
             '--lang-out', str(config.targetLang),
             '--config-file', task_file,
         ]
-        # TODO: 增加术语表的地址
+        if glossary_path:
+            cmd.extend(['--glossaries', glossary_path])
         if config.no_watermark:
             cmd.extend(['--watermark-output-mode', 'no_watermark'])
         else:
@@ -1241,6 +1505,21 @@ class PDFTranslator:
             cmd.append('--use-alternating-pages-dual')
         if config.translate_table_text:
             cmd.append('--translate-table-text')
+        if config.table_mode is not None:
+            cmd.extend(['--zotero-table-mode', config.table_mode])
+        if config.math_compatibility:
+            if args.enable_winexe and os.path.exists(args.winexe_path):
+                print('⚠️ 数学兼容模式需要 Python 引擎；Windows 独立 EXE 本次使用原生翻译。')
+            else:
+                cmd.append('--zotero-math-compat')
+        if config.skip_references:
+            if args.enable_winexe and os.path.exists(args.winexe_path):
+                print('⚠️ 参考文献跳过需要 Python 引擎；Windows 独立 EXE 本次使用原生翻译。')
+            else:
+                cmd.append('--zotero-reference-skip')
+        if config.ignore_cache:
+            # 跳过翻译缓存: 每次都真实请求翻译服务(用户显式选择, 默认关闭)。
+            cmd.append('--ignore-cache')
         if config.ocr:
             cmd.append('--ocr-workaround')
         if config.auto_ocr:
@@ -1358,7 +1637,9 @@ class PDFTranslator:
             print(f"🐲 pdf2zh_next 翻译成功, 生成文件: {f}, 大小为: {size/1024.0/1024.0:.2f} MB")
 
         if not existing:
-            raise RuntimeError("操作失败，请查看详细日志。")
+            tail = engine_tail_for_error(5).strip()
+            detail = f"\n\n[引擎输出尾部]\n{tail}" if tail else ""
+            raise RuntimeError(f"操作失败，请查看详细日志。{detail}")
 
         return existing
 
@@ -1366,13 +1647,16 @@ class PDFTranslator:
         print(f"🌐 Server将启动在: http://{host}:{port}")
         print(f"📊 翻译进度监控页面: http://localhost:{port}/")
         print(f"💡 健康检查端点: http://localhost:{port}/health")
-        self.app.run(
-            host=host,
-            port=port,
-            debug=debug,
-            threaded=True,
-            request_handler=_QuietAccessHandler,
-        )
+        try:
+            self.app.run(
+                host=host,
+                port=port,
+                debug=debug,
+                threaded=True,
+                request_handler=_QuietAccessHandler,
+            )
+        finally:
+            self.wenyi.close()
 
 def prepare_path():
     os.makedirs(output_folder, exist_ok=True)
@@ -1404,8 +1688,9 @@ if __name__ == '__main__':
 
     parser.add_argument('--enable_venv', type=str2bool, default=enable_venv, help='脚本自动开启虚拟环境')
     parser.add_argument('--env_tool', choices=['auto', 'uv', 'conda'], default=default_env_tool, help='环境管理工具；auto 会沿用已有 uv/conda，新环境优先 uv')
+    parser.add_argument('--update-mode', choices=['notify', 'prompt', 'off'], default='prompt', help='更新策略：notify 仅通知；prompt 询问；off 不检查。无交互终端不询问')
     parser.add_argument('--check_update', type=str2bool, default=True, help='启动时检查更新')
-    parser.add_argument('--update_source', type=str, default='gitee', help='优先更新源 gitee 或 github；失败时自动尝试另一个源')
+    parser.add_argument('--update_source', type=str, default='github', help='个人版仅从 zhaotingding/zotero-pdf2zh 的 main 检查更新（兼容旧参数）')
     parser.add_argument('--debug', type=str2bool, default=False, help='Enable debug mode')
     parser.add_argument('--enable_winexe', type=str2bool, default=False, help='使用pdf2zh_next Windows可执行文件运行脚本, 仅限Windows系统')
     parser.add_argument('--enable_mirror', type=str2bool, default=True, help='启用下载镜像加速, 仅限中国大陆用户')
@@ -1413,13 +1698,17 @@ if __name__ == '__main__':
     parser.add_argument('--winexe_path', type=str, default='./pdf2zh-v2.6.3-BabelDOC-v0.5.7-win64/pdf2zh/pdf2zh.exe', help='Windows可执行文件的路径')
     parser.add_argument('--winexe_attach_console', type=str2bool, default=True, help='Winexe模式是否尝试附着父控制台显示实时日志 (默认True)')
     parser.add_argument('--skip_install', type=str2bool, default=False, help='跳过虚拟环境中的安装')
+    parser.add_argument('--wenyi-python', default=None, help='Python with wenyi-cli installed; bypass the dedicated environment and use an external bridge')
+    parser.add_argument('--wenyi-data-dir', default=None, help='Persistent plugin Wenyi data root (or ZOTERO_WENYI_DATA_DIR)')
+    parser.add_argument('--wenyi-cache-dir', default=None, help='Managed bridge asset cache (default: <Wenyi data root>/cache; or ZOTERO_WENYI_CACHE_DIR)')
+    parser.add_argument('--wenyi-bridge-url', default=None, help='Use an external bridge instead of starting one in the Wenyi environment')
+    parser.add_argument('--wenyi-timeout', type=float, default=10800, help='Wenyi process timeout in seconds')
     args = parser.parse_args()
     # 2. 打印提示信息
     print("\n===== 💡提示💡 =====")
     print("如果您遇到问题......")
     print("1️⃣ 请阅读本项目的【github主页】, 这里有最准确的信息")
-    print("    · 🤖 github: https://github.com/guaguastandup/zotero-pdf2zh")
-    print("    · 🤖 如果国内无法访问github, 请移步: gitee: https://gitee.com/guaguastandup/zotero-pdf2zh\n")
+    print("    · 🤖 github: https://github.com/zhaotingding/zotero-pdf2zh")
 
     print("2️⃣ 加入zotero-pdf2zh插件QQ群: 请在 GitHub / Gitee 仓库主页查看最新群号和入群口令")
     print("    · 【提问前】您需要先确保已经阅读过本项目主页的教程以及常见问题汇总")
@@ -1507,7 +1796,7 @@ if __name__ == '__main__':
             print("💡 auto: 优先沿用已有 uv/conda；没有已有环境时优先创建 uv。")
 
         found = []
-        for engine_name in (pdf2zh, pdf2zh_next):
+        for engine_name in venv_name:
             existing = find_existing_environment(engine_name, args.env_tool)
             if existing:
                 tool, env_dir, python_path = existing
@@ -1556,22 +1845,16 @@ if __name__ == '__main__':
         pass
 
     # 6. 启动时自动检查 Server 源码更新
-    if args.check_update:
+    if update_mode() != 'off':
         print("🔍 开始检查 Server 更新...")
         update_info = check_for_updates(__version__, args.update_source)
         if update_info:
             local_v, remote_v = update_info
             print(f"🎉 发现新版本！当前版本: {local_v}, 最新版本: {remote_v}")
-            try:
-                answer = input("是否要立即更新? (y/n): ").lower()
-            except (EOFError, KeyboardInterrupt):
-                answer = 'n'
-                print("\n无法获取用户输入，已自动取消更新。")
-
-            if answer in ['y', 'yes']:
+            if source_update_requested():
                 perform_update_optimized(root_path, __version__, expected_version=remote_v, update_source=args.update_source)
             else:
-                print("👌 已取消 Server 源码更新。")
+                print("👌 继续使用当前 Server 版本。")
 
     # 7. 配置迁移 + 正常启动。VirtualEnvManager 会在这里对已有用户
     #    每个 Server 版本最多询问一次是否安全更新翻译环境。

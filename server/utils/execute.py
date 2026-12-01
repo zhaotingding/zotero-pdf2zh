@@ -9,12 +9,120 @@ from datetime import datetime
 from pathlib import Path
 
 from utils.deepseek_thinking import prepare_deepseek_runtime_command
-from utils.environment_lifecycle import (
-    managed_python_env,
-    pdf2zh_next_prefix,
-    python_for_invocation_prefix,
-)
+from utils.environment_lifecycle import managed_python_env
+from utils.engine_command import prepare_engine_command
+
+import collections
+import threading as _threading
+
+# 引擎输出的尾部行缓冲: 错误分类和无产物诊断的数据源。
+# 引擎输出本身仍完整直写终端, 这里只保留最后若干行供程序化读取。
+# 按任务隔离: 不同引擎的任务可并发执行, 全局缓冲会把别的任务的
+# 进度行混进本任务的错误解读, 因此以 task_id 为键各存一份。
+_ENGINE_TAILS: dict = {}
+_ENGINE_TAIL_LOCK = _threading.Lock()
+_TAIL_MAX_LINES = 120
+
+
+def _record_engine_text(text, task_id=None):
+    if not task_id:
+        return
+    for line in str(text or '').splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        with _ENGINE_TAIL_LOCK:
+            tail = _ENGINE_TAILS.get(task_id)
+            if tail is None:
+                tail = collections.deque(maxlen=_TAIL_MAX_LINES)
+                _ENGINE_TAILS[task_id] = tail
+            tail.append(line)
+
+
+def recent_engine_output(n=40, task_id=None):
+    """指定任务引擎输出的尾部行, 供错误解读与诊断。"""
+    with _ENGINE_TAIL_LOCK:
+        items = list(_ENGINE_TAILS.get(task_id) or ())
+    return '\n'.join(items[-n:])
+
+
+def clear_engine_tail(task_id):
+    """任务结束后释放尾部缓冲, 防止字典随任务数无限增长。"""
+    if not task_id:
+        return
+    with _ENGINE_TAIL_LOCK:
+        _ENGINE_TAILS.pop(task_id, None)
+
+
+# rich 的 ANSI 颜色/超链接/光标控制序列, 展示给用户前要清除。
+_ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_ANSI_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+_OSC_LEFTOVER_RE = re.compile(r"\]?8;;[^ ]*")
+
+
+def _clean_engine_line(line: str) -> str:
+    line = _ANSI_OSC_RE.sub("", line)
+    line = _ANSI_CSI_RE.sub("", line)
+    line = _CONTROL_RE.sub("", line)
+    line = _OSC_LEFTOVER_RE.sub("", line)
+    return " ".join(line.split()).strip()
+
+
+def engine_tail_for_error(max_lines: int = 5, task_id=None) -> str:
+    """给用户看的引擎尾部: 只保留真正的错误行, 去掉进度条与转义码。"""
+    with _ENGINE_TAIL_LOCK:
+        items = list(_ENGINE_TAILS.get(task_id) or ())
+    picked = []
+    for raw in reversed(items):
+        if len(picked) >= max_lines:
+            break
+        cleaned = _clean_engine_line(raw)
+        if not cleaned:
+            continue
+        lower = cleaned.lower()
+        is_progress = ("━" in cleaned or "█" in cleaned) and "error" not in lower
+        if is_progress:
+            continue
+        if ("error" in lower or "traceback" in lower or
+                "exception" in lower or "warning" in lower):
+            picked.append(cleaned[:240])
+    return "\n".join(reversed(picked))
 from utils.task_manager import task_manager
+
+# 参考文献跳过状态标记(短 ASCII, 不受 rich 折行影响): table_runner 子进程
+# 打印, 这里翻译成用户可读的任务消息——否则"开关没生效"只有终端日志可查,
+# Zotero 里的用户完全不知道发生了什么。
+_REF_SKIP_MARKER_RE = re.compile(r"\[ZOTERO:REF-SKIP\] (ok|fuse|native|rotated|none)(?::(\d+))?")
+
+_REF_SKIP_MESSAGES = {
+    "fuse": "参考文献跳过未生效：疑似误判保护触发（识别段落超过 40%），本次按原生翻译",
+    "native": "参考文献跳过未生效：当前 pdf2zh_next/BabelDOC 版本组合未经验证，本次按原生翻译",
+    "rotated": "参考文献跳过：部分页面为旋转/裁剪页，该页保留原生排版",
+    "none": "参考文献跳过未生效：未识别到参考文献段落（本篇样式可能不匹配），本次按原生翻译",
+}
+
+# 增强表格降级标记(table_runner 子进程), 同样翻译成任务消息。
+_TABLE_SKIP_MARKER_RE = re.compile(r"\[ZOTERO:TABLE-SKIP\] native")
+
+
+def _report_reference_skip_status(task_id, marker):
+    kind = marker.group(1)
+    if kind == "ok":
+        text = f"参考文献跳过生效：保留 {marker.group(2)} 个段落不翻译"
+    else:
+        text = _REF_SKIP_MESSAGES[kind]
+    task = task_manager.get_task(task_id) or {}
+    warnings = [w for w in (task.get("warnings") or []) if w != text]
+    warnings.append(text)
+    task_manager.update_task(task_id, {
+        "status": "running",
+        "message": text,
+        "warnings": warnings,
+    })
+
 
 # Match lines like: "translate ... 10/100"
 # MAIN_PROGRESS_RE = re.compile(r"\btranslate\b[^\r\n]*?(\d+)/(\d+)\b", re.IGNORECASE)
@@ -163,9 +271,11 @@ def _write_pty_chunk(data, leftover, task_id):
         sys.stdout.write(text)
         sys.stdout.flush()
         _parse_progress(text, task_id)
+        _record_engine_text(text, task_id)
         return leftover
     text, leftover = _decode_pty_utf8(data, leftover)
     _parse_progress(text, task_id)
+    _record_engine_text(text, task_id)
     return leftover
 
 
@@ -200,14 +310,9 @@ def execute_with_progress(cmd, task_id, args, env_manager, *, config=None):
     # flags. Validate the exact runtime that will be executed, then add those
     # flags before any translation/API request begins.
     final_cmd = prepare_deepseek_runtime_command(final_cmd, final_env)
-    prefix = pdf2zh_next_prefix(final_cmd)
-    if Path(prefix[-1]).stem.lower() == "pdf2zh_next":
-        # 从实际选中的引擎解释器进入 CLI，使分段修正也在 Windows spawn 子进程中生效。
-        python = python_for_invocation_prefix(prefix, final_env)
-        if python:
-            flags = prefix[1:-2] if prefix[-2:] == ["-m", "pdf2zh_next"] else []
-            runner = Path(__file__).with_name("text_layout.py")
-            final_cmd = [str(python), *flags, str(runner), *final_cmd[len(prefix):]]
+    # The Docker CLI shim selects the interpreter inside the engine container.
+    if not (final_env.get("ZOTERO_PDF2ZH_DOCKER_BRIDGE") == "1" and Path(final_cmd[0]).name == "pdf2zh_next"):
+        final_cmd = prepare_engine_command(final_cmd, final_env)
 
     print(f"[execute_with_progress] {' '.join(final_cmd)}\n")
 
@@ -222,7 +327,23 @@ def _parse_progress(text, task_id):
         return
 
     clean = ANSI_ESCAPE.sub("", text)
-    
+
+    marker = _REF_SKIP_MARKER_RE.search(clean)
+    if marker:
+        _report_reference_skip_status(task_id, marker)
+        return
+    if _TABLE_SKIP_MARKER_RE.search(clean):
+        text = "增强表格未生效：当前 BabelDOC 版本未验证，本次按原生表格翻译"
+        task = task_manager.get_task(task_id) or {}
+        warnings = [w for w in (task.get("warnings") or []) if w != text]
+        warnings.append(text)
+        task_manager.update_task(task_id, {
+            "status": "running",
+            "message": text,
+            "warnings": warnings,
+        })
+        return
+
     # 【新增调试日志】把每次 PTY 读取到的"大块头"文本极其原貌（包括 \r 和 \n）打出来
     # _debug_progress_log("MAC_PTY_READ", raw_chunk=repr(clean))
 
@@ -380,7 +501,9 @@ def _execute_with_pty(final_cmd, final_env, task_id, cols, rows):
         os.close(master_fd)
         return_code = process.wait()
         if return_code != 0:
-            raise subprocess.CalledProcessError(return_code, final_cmd)
+            raise subprocess.CalledProcessError(
+                return_code, final_cmd, stderr=recent_engine_output(task_id=task_id)
+            )
 
     except Exception:
         if process.poll() is None:
@@ -696,14 +819,29 @@ def _execute_with_inherit(final_cmd, final_env, task_id, cols):
     Windows: inherit stdout/stderr so terminal keeps native multi-progress UI.
     Progress parsing is done by a side monitor reading console buffer.
     """
+    # stdout 保持直通以保留原生进度条; stderr 捕获后原样转发终端,
+    # 同时留一份尾部用于错误解读(引擎报错都走 stderr)。
     process = subprocess.Popen(
         final_cmd,
         stdout=None,
-        stderr=None,
+        stderr=subprocess.PIPE,
         env=final_env,
         bufsize=0,
         text=False,
     )
+
+    def _drain_stderr():
+        try:
+            for raw in iter(process.stderr.readline, b''):
+                line = raw.decode('utf-8', errors='replace')
+                sys.stderr.write(line)
+                sys.stderr.flush()
+                _record_engine_text(line, task_id)
+        except Exception:
+            pass
+
+    stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+    stderr_thread.start()
 
     # _debug_progress_log("EXECUTE_START", task_id=task_id, cmd=" ".join(final_cmd))
 
@@ -729,8 +867,11 @@ def _execute_with_inherit(final_cmd, final_env, task_id, cols):
         stop_event.set()
         monitor_thread.join(timeout=1.5)
         width_guard_thread.join(timeout=1.0)
+        stderr_thread.join(timeout=2.0)
 
     # _debug_progress_log("EXECUTE_END", task_id=task_id, return_code=return_code)
 
     if return_code != 0:
-        raise subprocess.CalledProcessError(return_code, final_cmd)
+        raise subprocess.CalledProcessError(
+            return_code, final_cmd, stderr=recent_engine_output(task_id=task_id)
+        )

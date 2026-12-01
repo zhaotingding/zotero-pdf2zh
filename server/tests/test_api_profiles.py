@@ -153,7 +153,7 @@ class ApiProfileTests(unittest.TestCase):
             ):
                 processor = server.PDFTranslator(options)
                 try:
-                    for profile in (a, b, c, {**b, "apiUrl": ""}):
+                    for profile in (a, b, c, {**b, "apiUrl": ""}, {**b, "apiUrl": "", "configMode": "replace"}):
                         processor._run_pdf2zh_next(
                             str(source), make_config(profile), None
                         )
@@ -167,12 +167,14 @@ class ApiProfileTests(unittest.TestCase):
                     "https://first.invalid/v1/chat/completions",
                     "https://next.invalid/custom/chat/completions",
                     "https://api.openai.com/v1/chat/completions",
+                    "https://api.openai.com/v1/chat/completions",
                 ],
             )
             self.assertEqual(
                 [h["authorization"] for _, h, _ in calls],
                 [
                     "Bearer fixture-A",
+                    "Bearer fixture-B",
                     "Bearer fixture-B",
                     "Bearer fixture-B",
                     "Bearer fixture-B",
@@ -186,13 +188,13 @@ class ApiProfileTests(unittest.TestCase):
             )
             self.assertEqual(
                 [body["model"] for _, _, body in calls],
-                ["same", "same", "another", "same"],
+                ["same", "same", "another", "same", "same"],
             )
             self.assertEqual(calls[0][2]["temperature"], 0.0)
             self.assertTrue(all("temperature" not in body for _, _, body in calls[1:]))
             self.assertEqual(calls[2][2]["reasoning_effort"], "high")
             self.assertTrue(
-                all("reasoning_effort" not in calls[i][2] for i in (0, 1, 3))
+                all("reasoning_effort" not in calls[i][2] for i in (0, 1, 3, 4))
             )
             self.assertEqual(base.read_bytes(), original)
             self.assertTrue(

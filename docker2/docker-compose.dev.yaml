@@ -7,7 +7,7 @@ services:
             dockerfile: Dockerfile
             args:
                 # 开发版同样基于 next 引擎镜像
-                - ZOTERO_PDF2ZH_FROM_IMAGE=awwaawwa/pdfmathtranslate-next:latest
+                - ZOTERO_PDF2ZH_FROM_IMAGE=awwaawwa/pdfmathtranslate-next:2.10.2@sha256:d7ff3755f8ae93a7d42a655ce228722990dbdddd5eaff7ea86ee8a3fb80bf453
         container_name: zotero-pdf2zh-dev
         restart: unless-stopped
         ports:

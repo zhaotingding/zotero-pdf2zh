@@ -11,7 +11,7 @@
 
 ## 开发与验证
 
-- `main` 跟踪原作者的 `upstream/main`。当前开发分支 `dev/zhaoting.ding` 从 `v4.1.8` 起步，个人部署相关改动与可贡献给上游的功能分别提交。
+- `main` 跟踪本仓库的 `origin/main`，供同学默认克隆或下载。开发分支显式合入原作者的 `upstream/main`，完成验证并由 WorkBuddy 审核最终提交后，通过指向本仓库 `main` 的 PR 发布。当前开发分支 `dev/zhaoting.ding` 从 `v4.1.8` 起步，个人部署相关改动与可贡献给上游的功能分别提交。
 - 面向上游的改动从最新 `upstream/main` 建独立分支，复用相关提交。提交 PR 前核对上游 README 的重构公告与贡献说明。远程发布、推送、PR 和合并按用户授权执行，由上游维护者决定是否合入。
 - 一个提交只处理一个问题，优先复用现有实现。为关键行为加简短注释，只加入能检出具体回归的测试。避免无关重构、配置变更和构建产物更新。
 - 在 `plugin/` 执行 `npm ci`、`npm test` 和 `npm run build`；构建产物为 `plugin/build/zotero-pdf-2-zh.xpi`。修改后端时使用项目独立的 Python 环境，优先用离线样例验证正常入口和相关 PDF 输出。

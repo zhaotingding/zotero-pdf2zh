@@ -11,7 +11,7 @@
 
 Zotero에서[PDF2zh](https://github.com/Byaidu/PDFMathTranslate)와[PDF2zh_next](https://github.com/PDFMathTranslate/PDFMathTranslate-next)를 사용하여 PDF 번역 수행
 
-버전 v4.0.0 | [이전 버전 v2.4.3](./2.4.3%20version/README.md)
+버전 v4.0.0 | [이전 버전 v2.4.3](https://github.com/guaguastandup/zotero-pdf2zh/tree/archive/v2.4.3/2.4.3%20version)
 
 **📝 사용 가능한 언어:** [English](README.en.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Italiano](README.it.md) | [Français](README.fr.md)
 
@@ -78,7 +78,7 @@ conda --version
 mkdir zotero-pdf2zh && cd zotero-pdf2zh
 
 # 2. server 폴더 다운로드 및 압축 해제
-wget https://raw.githubusercontent.com/guaguastandup/zotero-pdf2zh/refs/heads/main/server.zip
+wget https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/refs/heads/main/server.zip
 unzip server.zip
 
 # 3. server 폴더로 이동
@@ -139,7 +139,7 @@ python server.py --env_tool=conda
 - Python 버전: 3.12
 - 자동 종속성 설치: 활성화
 - 자동 업데이트 확인: 활성화
-- 업데이트 소스: gitee
+  - `--update_source=github` · https://github.com/zhaotingding/zotero-pdf2zh/tree/main
 - 포트 번호: 8890
 - 미러 소스: 중국과학기술(USTC)
 
@@ -150,13 +150,13 @@ python server.py --env_tool=conda
 | 기본 시작 | 기본 구성 | `python server.py` |
 | `--port` | 포트 번호 변경 | `python server.py --port=9999` |
 | `--check_update` | 자동 업데이트 확인 | `python server.py --check_update=False` |
-| `--update_source` | 업데이트 소스 선택 | `python server.py --update_source="github"` |
+| `--update_source` | `github` | This fork’s main branch |
 | `--enable_mirror` | 미러 가속 | `python server.py --enable_mirror=False` |
 | `--mirror_source` | 사용자 정의 미러 소스 | `python server.py --mirror_source="URL"` |
 | `--enable_winexe` | Windows exe 모드 | `python server.py --enable_winexe=True --winexe_path='PATH'` |
 
 ::: tip 참고
-- update_source 선택지: `github` / `gitee` (기본값)
+- `--update_source=github` · zhaotingding/zotero-pdf2zh
 - mirror_source 기본값: 중국과학기술 미러
 :::
 
@@ -164,11 +164,11 @@ python server.py --env_tool=conda
 
 - uv 방식을 사용하는 경우 설치 후 server 폴더를 이동하거나 이름을 변경하지 마세요 (가상 환경 경로에 영향).
 - conda 방식을 사용하는 경우 가상 환경은 conda의 envs 디렉토리에 저장되어 server 폴더를 안전하게 이동할 수 있습니다.
-- 시작 시 업데이트 확인이 실패하면 네트워크 상황에 따라 업데이트 소스를 전환하세요: `python server.py --update_source="gitee"` 또는 `python server.py --update_source="github"`
+  - `--update_source=github` · https://github.com/zhaotingding/zotero-pdf2zh/tree/main
 
 ## 4단계: 플러그인 다운로드 및 설치
 
-v4.0.0 [다운로드](https://github.com/guaguastandup/zotero-pdf2zh/releases/download/v4.0.0/zotero-pdf-2-zh.xpi)
+v4.0.0 [다운로드](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/zotero-pdf-2-zh-v4.1.8.xpi)
 
 Zotero에서「도구→플러그인」을 열고 xpi 파일을 드래그하여 설치합니다. 필요한 경우 Zotero를 다시 시작하세요.
 

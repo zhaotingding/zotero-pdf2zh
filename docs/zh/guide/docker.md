@@ -33,7 +33,7 @@ docker compose version
 mkdir zotero-pdf2zh_docker
 cd zotero-pdf2zh_docker
 
-curl -L -o docker.zip https://raw.githubusercontent.com/guaguastandup/zotero-pdf2zh/main/docker.zip
+curl -L -o docker.zip https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/docker.zip
 powershell -Command "Expand-Archive -Path '.\docker.zip' -DestinationPath '.' -Force"
 cd docker
 ```
@@ -44,7 +44,7 @@ cd docker
 mkdir -p zotero-pdf2zh_docker
 cd zotero-pdf2zh_docker
 
-curl -L -o docker.zip https://raw.githubusercontent.com/guaguastandup/zotero-pdf2zh/main/docker.zip
+curl -L -o docker.zip https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/docker.zip
 unzip -o docker.zip -d .
 cd docker
 ```
@@ -52,7 +52,7 @@ cd docker
 ### 2. 预拉取镜像
 
 ```bash
-docker pull awwaawwa/pdfmathtranslate-next:latest
+docker pull awwaawwa/pdfmathtranslate-next:2.10.2@sha256:d7ff3755f8ae93a7d42a655ce228722990dbdddd5eaff7ea86ee8a3fb80bf453
 ```
 
 ### 3. 启动服务
@@ -93,7 +93,7 @@ docker pull byaidu/pdf2zh:1.9.6
 找到：
 
 ```dockerfile
-ZOTERO_PDF2ZH_FROM_IMAGE=awwaawwa/pdfmathtranslate-next:latest
+ZOTERO_PDF2ZH_FROM_IMAGE=awwaawwa/pdfmathtranslate-next:2.10.2@sha256:d7ff3755f8ae93a7d42a655ce228722990dbdddd5eaff7ea86ee8a3fb80bf453
 ```
 
 改为：
@@ -107,7 +107,7 @@ ZOTERO_PDF2ZH_FROM_IMAGE=byaidu/pdf2zh:1.9.6
 找到：
 
 ```yaml
-ZOTERO_PDF2ZH_FROM_IMAGE: awwaawwa/pdfmathtranslate-next:latest
+ZOTERO_PDF2ZH_FROM_IMAGE: awwaawwa/pdfmathtranslate-next:2.10.2@sha256:d7ff3755f8ae93a7d42a655ce228722990dbdddd5eaff7ea86ee8a3fb80bf453
 ```
 
 改为：
@@ -140,7 +140,7 @@ GITHUB_PROXY_PREFIX: "https://ghproxy.net/"
 编辑 `docker-compose.yml`：
 
 ```yaml
-SERVER_ZIP_URL: "https://cdn.jsdelivr.net/gh/guaguastandup/zotero-pdf2zh@main/server.zip"
+SERVER_ZIP_URL: "https://cdn.jsdelivr.net/gh/zhaotingding/zotero-pdf2zh@main/server.zip"
 ```
 
 重新构建：
@@ -163,3 +163,56 @@ docker compose up -d
 
 - [配置说明](/zh/guide/configuration) - 插件和服务配置
 - [常见问题](/zh/guide/faq/) - 遇到问题？
+
+## 主动更新（无需在容器中输入 y/n）
+
+在**宿主机**的 `docker` 目录执行，先等待正在进行的翻译完成。
+
+macOS / Linux：
+
+```sh
+sh update.sh          # 默认只更新 Server 镜像
+sh update.sh all      # 同时拉取 Compose 配置指定的翻译引擎镜像
+```
+
+Windows PowerShell：
+
+```powershell
+.\update.ps1
+.\update.ps1 all
+```
+
+脚本先检查 Compose 配置，再无缓存构建并拉取基础镜像，成功后重建
+`pdf2zh-server` 服务。不执行 `down -v` 或清理卷；已有 `config` 和 `translated`
+挂载保留。构建或引擎拉取失败时不重启现有服务。重建阶段会短暂中断服务，
+不是零停机更新。最后检查 `docker compose logs --tail=50 pdf2zh-server` 确认启动成功。
+
+更新使用 Compose 中原有的下载地址、代理和镜像配置。若固定到某个旧版本，
+重复更新仍会得到该版本，需要先修改配置。开发分支代码尚未发布为 `server.zip` 时，
+此命令不会自动部署这些源码；仍以构建时下载的包为准。
+旧版 docker.zip 不含这些脚本，需先取得更新后的部署脚本。
+
+Docker 内不要运行 `python update_packages.py` 来替代镜像更新：该工具管理
+uv/Conda 环境，不负责重建 Docker 镜像。运行容器内直接改包也会在重建后丢失。
+
+### charset / Requests 版本诊断
+
+需要区分 `charset-normalizer` 与 `chardet`。2026-11-25 核对，前者最新为
+3.5.3，仍满足 Requests 的 `>=2,<4`；后者为 7.7.0，可能超出旧 Requests 的
+`>=3.0.2,<6` 检查范围。不能仅凭警告里同时出现 charset 就判断前者过高。
+
+使用实际报错环境自带的包查询命令。Docker 的 Server 和子引擎是不同容器，应在报错对应的镜像中检查：
+
+```sh
+docker compose exec -T pdf2zh-server python -m pip show requests charset-normalizer chardet
+# 子引擎请将镜像名换成实际配置值。
+docker run --rm --entrypoint python awwaawwa/pdfmathtranslate-next:2.10.2@sha256:d7ff3755f8ae93a7d42a655ce228722990dbdddd5eaff7ea86ee8a3fb80bf453 -m pip show requests charset-normalizer chardet
+```
+
+源码安装的引擎版本约束在 `server/config/venv.json.example`，实际环境使用 `server/config/venv.json`。如需修正已确认的依赖组合，应通过该配置和现有环境管理流程处理。Docker 镜像的依赖由对应镜像构建配置管理。
+
+若镜像没有 pip，可用 Python 的 `importlib.metadata.version()` 查询。
+确认包名、Requests 版本及警告全文后再选择兼容组合，不盲目升级或降级。
+
+Server 统一更新策略：Docker 默认使用 `--update-mode=notify`，发现新版只在日志提示，不等待输入、不自动更新。
+普通源码用户也可选择 `notify`、`prompt` 或 `off`。旧参数 `--check_update=False` 优先关闭检查。

@@ -18,7 +18,7 @@ Use **v4.1.1** or later. v4.1.0 looked for Conda Python at `<env>\\Scripts\\pyth
 Download `server.zip` from the latest GitHub Release. Do not use a static zip from the repository `main` branch:
 
 ```text
-https://github.com/guaguastandup/zotero-pdf2zh/releases/latest/download/server.zip
+https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/server.zip
 ```
 
 After extracting, the layout should look like:
@@ -128,7 +128,7 @@ install in the current conda/uv environment
 → validation
 ```
 
-Staging / backup environments are no longer created. If you choose `N`, existing capabilities continue to work. DeepSeek V4 defaults to no thinking, so an older runtime can still translate. If you later enable thinking, the Server checks whether the runtime supports it before an API request.
+Staging / backup environments are no longer created. If you choose `N`, other supported capabilities continue to work. Both enabling and disabling DeepSeek V4 thinking require a capable runtime. The Server checks before an API request and asks you to update if the controls are unsupported.
 
 To retry later:
 
@@ -174,7 +174,7 @@ The Server will not update your system Python environment in this mode. Runtime 
 Latest XPI:
 
 ```text
-https://github.com/guaguastandup/zotero-pdf2zh/releases/latest/download/zotero-pdf-2-zh.xpi
+https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/zotero-pdf-2-zh-v4.1.8.xpi
 ```
 
 Steps:
@@ -194,7 +194,7 @@ Steps:
 | `--enable_venv` | `True` | Enable managed translation environments |
 | `--env_tool` | `auto` | Keep existing uv/conda; prefer uv for a fresh environment |
 | `--check_update` | `True` | Check Server updates on startup |
-| `--update_source` | `gitee` | Preferred update source; both GitHub and Gitee are tried |
+| `--update_source` | `github` | Fork updates use zhaotingding/zotero-pdf2zh on GitHub. |
 | `--enable_mirror` | `True` | Enable package-download source optimization |
 | `--skip_install` | `False` | Disable automatic environment creation/repair |
 
@@ -225,7 +225,7 @@ A Windows standalone `pdf2zh_next` executable can also be used:
 python server.py --enable_winexe=True --winexe_path="<path-to-pdf2zh.exe>"
 ```
 
-The standalone executable must be maintained separately. DeepSeek V4 thinking is only required when the user enables it; an old exe can still translate with thinking disabled.
+The standalone executable must be maintained separately. Both enabling and disabling DeepSeek V4 thinking require the executable to support the controls. An unsupported executable stops before an API call and shows an update message.
 
 ## Notes
 

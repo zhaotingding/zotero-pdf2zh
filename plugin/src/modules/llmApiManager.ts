@@ -8,6 +8,7 @@ export interface LLMServiceConfig {
 export interface LLMApiData {
     key: string;
     service: string;
+    apiType?: "openai-compatible";
     apiKey: string;
     apiUrl: string;
     model: string;
@@ -121,6 +122,7 @@ export function createLLMApiFromFormData(formData: any): LLMApiData {
     return {
         key: formData.key || "",
         service: formData.service || formData.serviceselect || "",
+        apiType: formData.apiType,
         apiKey: formData.apiKey || "",
         apiUrl: formData.apiUrl || "",
         model: formData.model || formData.modelselect || "",
@@ -148,7 +150,11 @@ export function formatExtraDataForDisplay(
     const pairs: string[] = [];
     for (const [key, value] of Object.entries(extraData)) {
         if (key && key.trim()) {
-            if (/(?:api[_-]?key|(?:^|[_-])token$|access[_-]?token|secret|password|authorization)/i.test(key)) {
+            if (
+                /(?:api[_-]?key|(?:^|[_-])token$|access[_-]?token|secret|password|authorization)/i.test(
+                    key,
+                )
+            ) {
                 pairs.push(`${key}=${displayApiKey(String(value ?? ""))}`);
                 continue;
             }

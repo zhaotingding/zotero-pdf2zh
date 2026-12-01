@@ -23,6 +23,9 @@ declare namespace _ZoteroTypes {
       "qps": number;
       "poolSize": number;
       "rename": boolean;
+      "renameStyle": string;
+      "renamePrefixLength": number;
+      "renameTemplate": string;
       "showProgress": boolean;
       "skipSubsetFonts": boolean;
       "babeldoc": boolean;
@@ -34,6 +37,8 @@ declare namespace _ZoteroTypes {
       "autoOcr": boolean;
       "noWatermark": boolean;
       "saveGlossary": boolean;
+      "glossaryFile": string;
+      "glossaryCsv": string;
       "disableGlossary": boolean;
       "noDual": boolean;
       "noMono": boolean;
@@ -41,7 +46,19 @@ declare namespace _ZoteroTypes {
       "disableRichTextTranslate": boolean;
       "enhanceCompatibility": boolean;
       "translateTableText": boolean;
+      "prettierTables": boolean;
+      "skipReferences": boolean;
+      "ignoreCache": boolean;
       "onlyIncludeTranslatedPage": boolean;
+      "wenyi.prompt_genre": string;
+      "wenyi.book_understanding": string;
+      "wenyi.translation_mode": string;
+      "wenyi.polish": string;
+      "wenyi.review": string;
+      "wenyi.annotation_alignment": string;
+      "wenyi.mono": string;
+      "wenyi.bilingual": string;
+      "wenyi.bilingual_order": string;
       "mono": boolean;
       "dual": boolean;
       "mono-cut": boolean;
@@ -56,6 +73,7 @@ declare namespace _ZoteroTypes {
       "compare-open": boolean;
       "dialog-service": string;
       "dialog-serviceSelect": string;
+      "mathCompatibility": boolean;
     };
   }
 }

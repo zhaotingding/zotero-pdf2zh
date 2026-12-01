@@ -27,29 +27,13 @@
 >
 > 
 
-> 🚀 **v4.1.7**：远程/Docker 翻译完成后优先 HTTP 挂附件；新旧插件协议兼容；进度条显示翻译百分比；加固附件文件名；补齐 pdf2zh_next 额外字段（含 `*_enable_json_mode`），LLM 编辑器可从下拉列表添加，默认不开启 JSON mode。请同时更新插件和 Server。
+
 >
-> 🚀 **v4.1.6**：翻译改为后台任务，避免 Windows 长连接 Network Error；进度查询不再打断终端进度条。
+> 个人维护版基于 [guaguastandup/zotero-pdf2zh](https://github.com/guaguastandup/zotero-pdf2zh)。默认分支 `main` 提供已审核的个人版。插件及后端从 zhaotingding 的仓库更新。
 >
-> 🚀 **v4.1.5**：修复 Windows 翻译中途 Network Error；进度查询不再打断终端进度条。请同时更新插件和 Server。
+> 在 Windows 首次登记后端后，可直接在 Zotero 点“翻译 PDF”启动服务。个人版保留可跳转大纲、行内公式和成品排版告警。已有独立数据目录可用 `python start_service.py --data-dir <现有数据目录>` 启动。[开发与复审流程](AGENTS.md)
 >
-> 🚀 **v4.1.4**：翻译完成后优先从本机挂附件；终端进度条按窗口宽度绘制。
->
-> 🚀 **v4.1.2**：支持 GitHub / Gitee 双源更新和启动通知；DeepSeek V4 默认不思考。
->
-> 🚀 **v4.1.1**：修复 Windows Conda 路径、环境误判，以及控制台日志崩溃。
->
-> 🚀 **v4.1.0**：支持 DeepSeek V4；自动识别 uv/conda 并在当前环境更新；完善 Dual / Crop 相关处理。
->
-> 
->
-> 📢 重要通知(2026年8月19日): 本插件正在进行全面重构，预期九月份发布新版本，暂时不会在群里及时解答目前版本相关的问题，请自行向AI提问或阅读本文档～也请开发者暂时不要对本仓库提交贡献，因为无法和新版本进行合并。
->
-> 
->
-> **本开发分支的 Windows 安装步骤**见下方「在 Windows 使用本分支的插件和本地服务」。
->
-> 📦 **原作者发布的版本：** [Zotero 插件 XPI](https://github.com/guaguastandup/zotero-pdf2zh/releases/latest/download/zotero-pdf-2-zh.xpi) · [Server](https://github.com/guaguastandup/zotero-pdf2zh/releases/latest/download/server.zip) · [完整文档](https://zotero-pdf2zh.github.io/)
+> 📦 **下载个人版：** [Zotero 插件 XPI](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/zotero-pdf-2-zh-v4.1.8.xpi) · [Server](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/server.zip) · [个人版文档](docs/zh/index.md) · [开发者指南](CONTRIBUTING.md)
 
 </div>
 
@@ -97,30 +81,17 @@
 - 跳转至本项目总结的常见问题：[常见问题(FAQ)](https://github.com/guaguastandup/zotero-pdf2zh?tab=readme-ov-file#%E5%B8%B8%E8%A7%81%E9%97%AE%E9%A2%98faq)
 - 基础问题（例如如何安装python，如何安装conda等问题）请向AI提问
 - 在github issue区提问
-- QQ群提问:
+- QQ群提问: 1-10 群已满，请加 **11 群 1043819190** 或 **12 群 635857533**（入群口令 github）
     - 提问时需要遵循规则: **确保已经阅读过issue区和常见问题文档，重复问题不会得到回复。确定问题为新问题后, 将终端报错复制到txt文件, 并截图zotero插件设置端配置**
-    - 1群: 971960014(已满)
-    - 2群: 897867369(已满)
-    - 3群: 1064375380(已满)
-    - 4群: 443031486(已满)
-    - 5群: 1064435415(已满)
-    - 6群: 1083772600(已满)
-    - 7群: 930368730(已满)
-    - 8群: 1093571926(已满)
-    - 9群: 1108984892(已满)
-    - 10群: 1128045982
-    - 入群口令: github
-- 📢 **v4.1.7 升级提示**：请同时更新插件和 Server。
-- 📢 **翻译环境**：已有用户若 `pdf2zh_next < 2.9.0`，首次启动本版本会询问是否更新；已经 `>=2.9.0` 则跳过。DeepSeek V4 默认不思考，旧环境可以继续翻译；只有手动开启思考才需要 2.9.0。
-    - 🔧 如果之前选择了 `N`、更新失败，或希望主动维护环境，可在 `server` 目录运行 `python update_packages.py`。该命令会沿用已有 uv/conda；没有现有环境时优先 uv。
-- 📢 重要通知(2026年8月19日): 本插件正在进行全面重构，预期九月份发布新版本，暂时不会在群里及时解答目前版本相关的问题，请自行向AI提问或阅读本文档～也请开发者暂时不要对本仓库提交贡献，因为无法和新版本进行合并。
+- 📢 **翻译环境**：当前测试基线为 `pdf2zh_next 2.10.2 + BabelDOC 0.7.1 + PyMuPDF 1.28.2`。交互式启动时，已有环境不匹配基线会询问是否更新；可选择保留现有环境。每个 Server 版本与依赖基线组合只提示一次。DeepSeek V4 思考控制的最低引擎版本仍为 2.9.0。
+    - 🔧 环境更新方法见下方[第七步：关于包更新](#第七步-关于包更新)。
 
 # 安装说明
 
 ## 第零步：安装Python和Zotero
 
 - **Python**：[下载链接](https://www.python.org/downloads/)，建议安装 3.12 版本
-- **Zotero**：支持 Zotero 7、Zotero 8、[Zotero 9](https://www.zotero.org/download/)和Zotero 10，如无意外插件会持续支持最新版本，如果Zotero内自动更新失败，请下载最新插件文件重新安装尝试。
+- **Zotero**：支持 Zotero 7 至 Zotero 11（各版本均实测），如无意外插件会持续支持最新版本，如果Zotero内自动更新失败，请下载最新插件文件重新安装尝试。
 
 - **打开命令行工具**（后续步骤都在命令行中执行）：
   - **Windows**：按 `Win + R` → 输入 `cmd` → 回车（建议以**管理员身份运行**）
@@ -164,9 +135,7 @@ $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
 mkdir zotero-pdf2zh && cd zotero-pdf2zh
 
 # 2. 下载并解压server文件夹
-# GitHub 下载失败时，可改用 Gitee: https://gitee.com/guaguastandup/zotero-pdf2zh/raw/v4.1.7/server.zip
-# 不要下载 Gitee 源码归档 repository/archive/*.zip（经常是 HTML 登录/验证页）
-wget https://github.com/guaguastandup/zotero-pdf2zh/releases/latest/download/server.zip
+wget https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/server.zip
 unzip server.zip
 
 # 3. 进入server文件夹
@@ -204,7 +173,17 @@ cd server
 
 **uv 用户（推荐）**
 
+> 💡 `UV_DEFAULT_INDEX` 指定国内镜像：首次安装或依赖缓存失效时，uv 需要联网获取依赖清单；不设镜像时直连 pypi.org，国内网络可能失败并直接退出。已配置代理的用户可忽略。
+
 ```shell
+# macOS / Linux
+UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple \
+uv run --python 3.12 --with-requirements requirements.txt server.py
+```
+
+```powershell
+# Windows PowerShell
+$env:UV_DEFAULT_INDEX = "https://pypi.tuna.tsinghua.edu.cn/simple"
 uv run --python 3.12 --with-requirements requirements.txt server.py
 ```
 
@@ -213,6 +192,7 @@ uv run --python 3.12 --with-requirements requirements.txt server.py
 ```shell
 # 1. 创建环境（仅首次需要）
 conda create -n zotero-pdf2zh-server python=3.12 -y
+> 🔄 **更新翻译环境**：依赖有新版本时，在 `server` 目录运行 `python update_packages.py --engine all`（详见[第七步：关于包更新](#第七步-关于包更新)）。
 # 2. 激活环境
 conda activate zotero-pdf2zh-server
 # 3. 安装依赖（仅首次需要）
@@ -232,7 +212,7 @@ python server.py --env_tool=conda
 | `--host` | Server 监听地址；默认仅本机访问，远程部署时才使用 `0.0.0.0` | `127.0.0.1` |
 | `--port` | 服务端口号 | `8890` |
 | `--check_update` | 启动时检查更新 | `True` |
-| `--update_source` | 优先更新源（`github` / `gitee`）。会两个都试，失败自动换另一个 | `gitee` |
+| `--update_source` | 个人版从本仓库的 `main` 检查更新 | `github` |
 | `--enable_mirror` | 启用 pip 镜像加速 | `True` |
 | `--mirror_source` | 自定义镜像源 URL | `https://mirrors.ustc.edu.cn/pypi/simple` |
 | `--enable_winexe` | 使用 Windows exe 模式（需配合 `--winexe_path`） | `False` |
@@ -240,12 +220,12 @@ python server.py --env_tool=conda
 ### 注意事项
 
 - **uv 用户**：安装后请不要移动或重命名 `server` 文件夹（会影响环境路径）。
-- **conda 用户**：环境存储在 conda 的 envs 目录中，可以安全移动 `server` 文件夹。新版 Server/`update_packages.py` 会自动沿用已有 conda 环境；新安装仍优先 uv。
+- **conda 用户**：环境存储在 conda 的 envs 目录中，可以安全移动 `server` 文件夹；更新时会自动沿用已有 conda 环境。
 - **远程 Server 用户**：默认只监听 `127.0.0.1`。确实需要其他设备访问时显式添加 `--host 0.0.0.0`，并自行配置防火墙/可信网络。
 
 ## 第四步：下载并安装插件
 
-最新版本 v4.1.7 [下载链接](https://github.com/guaguastandup/zotero-pdf2zh/releases/latest/download/zotero-pdf-2-zh.xpi)
+最新版本 [下载链接](https://raw.githubusercontent.com/zhaotingding/zotero-pdf2zh/main/zotero-pdf-2-zh-v4.1.8.xpi)（[版本历史](https://github.com/zhaotingding/zotero-pdf2zh/commits/main/)）
 
 1. 安装方式：在zotero中打开“工具-插件”，将xpi文件拖入，进行安装。（若拖入后功能未生效，请重启Zotero）
 2. 如何更新：您可以在zotero中检查更新，或选择自动更新，来获取最新版本插件。
@@ -268,6 +248,8 @@ python server.py --env_tool=conda
 **配置选项说明**
 
 - 切换翻译引擎`pdf2zh/pdf2zh_next`，界面将显示不同引擎的翻译配置
+
+- 可选 [Wenyi 引擎](docs/zh/guide/configuration.md#wenyi-引擎第一版)，用于完整 PDF 的单语或双语翻译。
 
 - 其他说明（初次配置可以忽略）
 
@@ -359,7 +341,7 @@ python server.py --env_tool=conda
 | 具有优惠/赠送的翻译服务 | silicon          | 通过邀请好友可以获得14元赠送金额                             | 1. 此服务url需填写为: `https://api.siliconflow.cn/v1`，如果后面有completions等后缀，请删除。<br />2. 此服务免费版支持的线程数较低，建议设置为6左右 |
 | 具有优惠/赠送的翻译服务 | zhipu            | 智谱部分模型可支持免费调用                                   | 免费服务的并发数不要设置过高，建议设置为6以内                |
 | 高质量服务              | aliyunDashScope  | 翻译效果较好，新用户有赠送额度，可以尝试                     | 选择LLM API配置管理中的默认模型选项                          |
-| 高质量服务              | deepseek（推荐） | 翻译效果好，有缓存命中机制                                   | 推荐 `deepseek-v4-flash`；默认关闭思考。手动开启思考需要 `pdf2zh_next >= 2.9.0` |
+| 高质量服务              | deepseek（推荐！） | 翻译效果好，有缓存命中机制                                   | 推荐 `deepseek-v4-flash`；新配置默认关闭思考。开关控制均需要 `pdf2zh_next >= 2.9.0` |
 
 -   除了免费服务，您均需要配置自己的API Key和URL才可以使用翻译服务（某些服务不需要配置URL，可以忽略）
 -   您可以根据实际情况自行调整并发数
@@ -392,7 +374,7 @@ python server.py --env_tool=conda
 
 ## 第七步: 关于包更新
 
-插件可以通过 Zotero 检查更新。Server 源码启动时会检查 GitHub/Gitee（优先用 `--update_source`，失败自动换另一个）。
+插件可以通过 Zotero 检查更新。Server 按所选更新模式检查本仓库 `main` 中的后端版本。
 
 Python 翻译环境（`pdf2zh_next` / BabelDOC）是另一件事。普通用户只需在 `server` 目录运行：
 
@@ -400,7 +382,11 @@ Python 翻译环境（`pdf2zh_next` / BabelDOC）是另一件事。普通用户�
 python update_packages.py
 ```
 
-它会沿用已有 uv/conda，在当前环境里安装 `pdf2zh_next >= 2.9.0,<3.0.0`。如果已经是 2.9.0 或更高，启动时不会再询问。不要再手工创建 staging / backup 环境。
+它会沿用已有 uv/conda，按随 Server 提供的配置安装固定测试组合：`pdf2zh_next==2.10.2`、`BabelDOC==0.7.1`、`PyMuPDF==1.28.2`。固定版本可能将更高版本调整回这组基线；更新前可运行 `python manage_packages.py status` 查看当前版本。交互式启动只有在三项均匹配时才跳过更新提示；选择暂不更新仍可继续使用已有环境。
+
+Server 的裁剪库与翻译引擎环境可能不同。`update_packages.py` 只维护翻译环境；请在**实际启动 Server 的 Python 环境**中运行 `python -m pip install -r requirements.txt` 更新裁剪依赖。使用 `uv run --python 3.12 --with-requirements requirements.txt server.py` 启动时，uv 会按该文件准备 Server 依赖。
+
+旧引擎 `pdf2zh==1.9.11` 保持独立环境，其 PyMuPDF 要求为 `<1.25.3`；不要将新引擎的 PyMuPDF 固定版本直接装入旧引擎环境。详细验证方式见 [依赖基线说明](server/doc/dependency-baseline.md)。
 
 Windows Conda 的 Python 在 `<env>\python.exe`；找不到时会用 `conda run` 确认真实路径。
 
@@ -426,6 +412,8 @@ python server.py --enable_winexe=True --winexe_path='./pdf2zh-v2.x.x-BabelDOC-v0
 - exe版本**不需要配置Python虚拟环境**，- 确保exe路径正确，路径相对于 `server` 目录
 - 如果遇到DLL相关错误，请安装 [Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe)
 - exe模式目前可能存在一些兼容性问题，如果遇到问题建议使用虚拟环境方式
+
+旧版资料见 [2.4.3 归档分支](https://github.com/guaguastandup/zotero-pdf2zh/tree/archive/v2.4.3/2.4.3%20version)。
 
 ### Docker 部署
 
@@ -509,6 +497,7 @@ cd
 ```bat
 @echo off
 cd /d <粘贴刚才复制的路径>
+set UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple
 uv run --python 3.12 --with-requirements requirements.txt server.py
 pause
 ```
@@ -533,7 +522,7 @@ nano ~/.bashrc
 2. 在文件末尾添加别名（请根据实际路径修改）：
 
 ```shell
-alias pdf2zh-start='cd /path/to/zotero-pdf2zh/server && uv run --python 3.12 --with-requirements requirements.txt server.py'
+alias pdf2zh-start='cd /path/to/zotero-pdf2zh/server && UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple uv run --python 3.12 --with-requirements requirements.txt server.py'
 ```
 
 3. 保存后执行：
@@ -746,7 +735,7 @@ source ~/.bashrc
 
 # 贡献者
 
-> 📢: 桌面端构建中(Coming Soon!)，改动较大，有新的功能&修复了旧bug，暂不接收新的Pull Request
+> 📢: 重构版开发中，改动较大，暂不接收难以与新版本合并的 Pull Request
 
 感谢各位贡献者对项目的付出!!
 
@@ -776,6 +765,10 @@ source ~/.bashrc
 - 🤖 【SiliconFlow邀请链接】: https://cloud.siliconflow.cn/i/WLYnNanQ
 - 🤖 【方舟Coding Plan邀请链接】: 方舟 Coding Plan 支持 Doubao、GLM、DeepSeek、Kimi 等模型，工具不限，现在订阅折上9折，低至8.9元，订阅越多越划算！立即订阅：https://volcengine.com/L/nVFMmMWNd6U/  邀请码：8EYCPKHC
 - 🤖 【GLM Coding Plan邀请链接】: 🚀 速来拼好模，智谱 GLM Coding 超值订阅，邀您一起薅羊毛！Claude Code、Cline 等 20+ 大编程工具无缝支持，“码力”全开，越拼越爽！立即开拼，享限时惊喜价！链接：https://www.bigmodel.cn/glm-coding?ic=44Y4L3RHPG
+- 🤖 【Kimi 会员助力链接】: 帮我助力，一起拿大奖！完成 Kimi 会员订阅，你我都能 100% 拿奖，最高可得 1 年会员等值权益：https://kimi-bot.com/activities/zh-cn/invite/share?scenario=subscribe&from=share_poster&invitation_code=JVCWDF
+- 🤖 【BigModel 开放平台邀请链接】: 在智谱大模型开放平台 BigModel.cn 打造 AI 应用，GLM-5.3 已上线，推理、代码、智能体综合能力达到开源模型 SOTA 水平；通过邀请链接注册即得 2000 万 Tokens 大礼包：https://www.bigmodel.cn/invite?icode=MjFS1jFbBpCRwgmux7RCw3HEaazDlIZGj9HxftzTbt4%3D
+- 🤖 【Qoder 邀请链接】: 邀好友注册并用起来，解锁三重好礼——好友注册 7 天内完成对话/任务得 50 Credits，活跃 3 天再得 100 Credits，30 天内完成首购双方各得 500 Credits：https://qoder.cn/activities?referral_code=U9lCRz550AK4SoSgytEi8xk3gfcbf86Z
+- 🤖 【易看吧邀请链接】: 易看吧 API 中转站，聚合多家主流大模型 API，一处注册、统一充值使用：https://api.ekan8.com/sign-up?aff=XIyO
 
 - 赞助者名单(持续更新), 按照时间先后排序:
   - 我会定期重复检查，但如果仍然有统计遗漏, 请您联系我, QQ: 546409178
@@ -788,6 +781,7 @@ source ~/.bashrc
     <a href="https://github.com/awwaawwa"><img src="https://img.shields.io/static/v1?label=awwaawwa&message=GitHub%20x8&color=2d5a27&labelColor=f5fbf0&style=flat-square&logo=github&logoColor=2d5a27" alt="awwaawwa"></a>
     <a href="https://github.com/htyxyt"><img src="https://img.shields.io/static/v1?label=htyxyt&message=GitHub&color=2d5a27&labelColor=f5fbf0&style=flat-square&logo=github&logoColor=2d5a27" alt="htyxyt"></a>
     <a href="https://space.bilibili.com/347580558"><img src="https://img.shields.io/static/v1?label=jiajia&message=Bilibili&color=fb7299&labelColor=f5fbf0&style=flat-square&logo=bilibili&logoColor=fb7299" alt="jiajia"></a>
+    <a href="https://github.com/Gavin-Meskin-Chen"><img src="https://img.shields.io/static/v1?label=%E5%8D%97%E6%96%B9%E5%98%89%E6%9C%A8&message=GitHub&color=2d5a27&labelColor=f5fbf0&style=flat-square&logo=github&logoColor=2d5a27" alt="南方嘉木"></a>
     <img src="https://img.shields.io/static/v1?label=bibiu77&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="bibiu77">
     <img src="https://img.shields.io/static/v1?label=%2A%E7%90%B0&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*琰">
     <img src="https://img.shields.io/static/v1?label=%2A%E5%86%AC%E8%90%8D&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*冬萍">
@@ -826,19 +820,54 @@ source ~/.bashrc
     <img src="https://img.shields.io/static/v1?label=%2A%E5%B7%9D&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*川">
     <img src="https://img.shields.io/static/v1?label=%2A%E5%8D%9A&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*博">
     <img src="https://img.shields.io/static/v1?label=Sine%E7%92%87&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="Sine璇">
-    <img src="https://img.shields.io/static/v1?label=%F0%9F%90%91H-Yang%E7%8B%AC%E8%A7%92%E5%85%BD%E5%85%88%E7%94%9F&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="🐑H-Yang独角兽先生">
+    <img src="https://img.shields.io/static/v1?label=%F0%9F%90%91H-Yang&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="🐑H-Yang">
+    <img src="https://img.shields.io/static/v1?label=%E7%8B%AC%E8%A7%92%E5%85%BD%E5%85%88%E7%94%9F&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="独角兽先生">
+    <img src="https://img.shields.io/static/v1?label=%2A%E9%98%B3&message=x2&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*阳">
+    <img src="https://img.shields.io/static/v1?label=%E8%8B%A6%E5%91%BD%E7%A7%91%E7%A0%94%E4%BA%BA&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="苦命科研人">
+    <img src="https://img.shields.io/static/v1?label=%2A%E5%B9%B3&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*平">
+    <img src="https://img.shields.io/static/v1?label=%2A%E6%B6%9B&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*涛">
+    <img src="https://img.shields.io/static/v1?label=%2A%E6%9D%83&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*权">
+    <img src="https://img.shields.io/static/v1?label=%2A%E9%A2%96&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*颖">
+    <img src="https://img.shields.io/static/v1?label=%2A%E7%A1%95&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*硕">
+    <img src="https://img.shields.io/static/v1?label=%2A%E6%9D%83&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*权">
+    <img src="https://img.shields.io/static/v1?label=%2A%E6%B3%95&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*法">
     <img src="https://img.shields.io/static/v1?label=%2A%E6%B4%8B&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*洋">
+    <img src="https://img.shields.io/static/v1?label=%2A%E9%9D%99&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*静">
+    <img src="https://img.shields.io/static/v1?label=%2A%E7%A1%95&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*硕">
     <img src="https://img.shields.io/static/v1?label=kylinduu&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="kylinduu">
-    <a href="https://github.com/Gavin-Meskin-Chen"><img src="https://img.shields.io/static/v1?label=%E5%8D%97%E6%96%B9%E5%98%89%E6%9C%A8&message=GitHub&color=2d5a27&labelColor=f5fbf0&style=flat-square&logo=github&logoColor=2d5a27" alt="南方嘉木"></a>
+    <img src="https://img.shields.io/static/v1?label=%2A%E5%90%8D&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*名">
+    <img src="https://img.shields.io/static/v1?label=%2A%E6%9C%A8&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*木">
+    <img src="https://img.shields.io/static/v1?label=%E5%86%B0%E5%B7%9D%E6%B5%81%E5%9F%9F&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="冰川流域">
+    <img src="https://img.shields.io/static/v1?label=%E6%AD%A6%E6%B1%89%E5%A4%A7%E5%AD%A6%20%E4%B8%87%E8%80%81%E5%B8%88&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="武汉大学 万老师">
+    <img src="https://img.shields.io/static/v1?label=Jupitur&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="Jupitur">
+    <img src="https://img.shields.io/static/v1?label=%2A%E7%B2%A5&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*粥">
+    <img src="https://img.shields.io/static/v1?label=%2A%E6%96%87&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*文">
+    <img src="https://img.shields.io/static/v1?label=%2A&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*">
+    <img src="https://img.shields.io/static/v1?label=%2A%E4%B7%80&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*䷀">
+    <img src="https://img.shields.io/static/v1?label=%2Ah&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*h">
+    <img src="https://img.shields.io/static/v1?label=Cyrene&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="Cyrene">
+    <img src="https://img.shields.io/static/v1?label=%2A%E6%95%88&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*效">
+    <img src="https://img.shields.io/static/v1?label=%E6%9C%A8%E5%A4%AB&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="木夫">
+    <img src="https://img.shields.io/static/v1?label=%2A%F0%9F%A4%93&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*🤓">
+    <img src="https://img.shields.io/static/v1?label=%2A%E7%8E%8B&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*王">
+    <img src="https://img.shields.io/static/v1?label=L%2At&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="L*t">
+    <img src="https://img.shields.io/static/v1?label=loong&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="loong">
+    <img src="https://img.shields.io/static/v1?label=%2A%E5%8F%82&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*参">
+    <img src="https://img.shields.io/static/v1?label=%2A%E5%A6%AE&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*妮">
+    <img src="https://img.shields.io/static/v1?label=%2A%E7%A9%BA&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*空">
+    <img src="https://img.shields.io/static/v1?label=G%2Ag&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="G*g">
+    <img src="https://img.shields.io/static/v1?label=L%2AH&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="L*H">
+    <img src="https://img.shields.io/static/v1?label=bupt%E5%BC%A0%E9%B8%BF&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="bupt张鸿">
+    <img src="https://img.shields.io/static/v1?label=%2A%E3%80%82&message=Sponsor&color=e8f5e0&labelColor=ffffff&style=flat-square" alt="*。">
   </div>
   <div style="margin-top: 20px;">
-    <img src="./images/chii.jpg" alt="感谢" width="150" style="border-radius: 10px;" />
+    <img src="images/chii.jpg" alt="感谢" width="150" style="border-radius: 10px;" />
   </div>
 </div>
 
 # Star History
 
-![star-history-2026813 (1).png](https://picui.ogmua.cn/s1/2026/08/13/6a7ddaf672107.webp)
+[![Star History Chart](https://api.star-history.com/svg?repos=guaguastandup/zotero-pdf2zh&type=Date)](https://star-history.com/#guaguastandup/zotero-pdf2zh&Date)
 
 
 # 开源协议与使用声明

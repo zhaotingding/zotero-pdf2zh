@@ -10,7 +10,26 @@ export enum PDFType {
     UNKNOWN = "unknown",
 }
 
+export interface WenyiOptions {
+    prompt_genre?: "academic" | "literary";
+    pipeline?: {
+        book_understanding?: boolean;
+        translation_mode?: "standard" | "three_draft_synthesis";
+        polish?: boolean;
+        review?: boolean;
+        annotation_alignment?: boolean;
+    };
+    output?: {
+        bilingual_order?: "target_first" | "source_first";
+    };
+    model?: {
+        thinking?: boolean;
+        reasoning_effort?: "low" | "high" | "max";
+    };
+}
+
 export interface ServerConfig {
+    glossaryCsv?: string;
     serverUrl: string;
     threadNum: string;
     qps: string;
@@ -49,8 +68,13 @@ export interface ServerConfig {
     skipClean: string;
     disableRichTextTranslate: string;
     enhanceCompatibility: string;
+    mathCompatibility?: string;
     translateTableText: string;
+    skipReferences: string;
+    tableMode?: import("./pdf2zhTableMode").TableMode | "";
+    ignoreCache: string;
     onlyIncludeTranslatedPage: string;
+    wenyi?: WenyiOptions;
 }
 
 export interface PDFOperationOptions {

@@ -11,7 +11,7 @@ import urllib.request
 import zipfile
 
 
-OWNER = "guaguastandup"
+OWNER = "zhaotingding"
 REPO = "zotero-pdf2zh"
 USER_AGENT = "zotero-pdf2zh-server-updater"
 NOTICE_RELATIVE_PATH = "server/notice.json"
@@ -28,12 +28,6 @@ def _server_version_from_file(path):
         text = handle.read()
     match = re.search(r'^__version__\s*=\s*["\']([^"\']+)["\']', text, re.MULTILINE)
     return match.group(1) if match else None
-
-
-def _source_order(preferred):
-    preferred = "gitee" if str(preferred).strip().lower() == "gitee" else "github"
-    other = "github" if preferred == "gitee" else "gitee"
-    return [preferred, other]
 
 
 def _looks_like_zip(path):
@@ -91,22 +85,10 @@ def _download_first(urls, destination, label):
 
 
 def get_xpi_info_from_repo(owner, repo, branch="main", expected_version=None, update_source="github"):
-    """Return versioned Release XPI URLs, preferred source first.
-
-    Zotero already supports plugin self-update, so failure here never blocks the
-    Server update.
-    """
     if not expected_version:
         return [], None
-    tag = f"v{expected_version}"
-    target_filename = "zotero-pdf-2-zh.xpi"
-    github_url = f"https://github.com/{owner}/{repo}/releases/download/{tag}/{target_filename}"
-    gitee_url = f"https://gitee.com/{owner}/{repo}/releases/download/{tag}/{target_filename}"
-    urls = [
-        gitee_url if source == "gitee" else github_url
-        for source in _source_order(update_source)
-    ]
-    return urls, target_filename
+    name = f"zotero-pdf-2-zh-v{expected_version}.xpi"
+    return [f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{name}"], "zotero-pdf-2-zh.xpi"
 
 
 def smart_file_sync(source_dir, target_dir, stats, backup_dir, updated_files, new_files, exclude_dirs=None):
@@ -167,33 +149,8 @@ def _locate_server_source(temp_dir):
 
 
 def _server_download_urls(owner, repo, expected_version, update_source):
-    tag = f"v{expected_version}" if expected_version else None
-    github_release = (
-        f"https://github.com/{owner}/{repo}/releases/download/{tag}/server.zip"
-        if tag
-        else f"https://github.com/{owner}/{repo}/releases/latest/download/server.zip"
-    )
-    urls = []
-    for source in _source_order(update_source):
-        if source == "github":
-            urls.append(github_release)
-            if tag:
-                urls.append(
-                    f"https://raw.githubusercontent.com/{owner}/{repo}/{tag}/server.zip"
-                )
-            continue
-        if tag:
-            urls.append(
-                f"https://gitee.com/{owner}/{repo}/releases/download/{tag}/server.zip"
-            )
-            urls.append(f"https://gitee.com/{owner}/{repo}/raw/{tag}/server.zip")
-    seen = set()
-    ordered = []
-    for url in urls:
-        if url not in seen:
-            seen.add(url)
-            ordered.append(url)
-    return ordered
+    # The packaged server on the fork's stable branch is published together with its source.
+    return [f"https://raw.githubusercontent.com/{owner}/{repo}/main/server.zip"]
 
 
 def perform_update_optimized(root_path, local_version, expected_version=None, update_source="github"):
@@ -208,6 +165,9 @@ def perform_update_optimized(root_path, local_version, expected_version=None, up
         "zotero-pdf2zh-venv.staging",
         "zotero-pdf2zh-next-venv.backup",
         "zotero-pdf2zh-venv.backup",
+        "zotero-wenyi-venv",
+        "wenyi-runtime",
+        "wenyi-tasks",
         "__pycache__",
     ]
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -295,86 +255,25 @@ def perform_update_optimized(root_path, local_version, expected_version=None, up
             os.remove(archive_path)
 
 
-def _version_from_json_release(payload):
-    if not isinstance(payload, dict):
-        return ""
-    return str(payload.get("tag_name", "") or "").lstrip("v")
-
-
 def _version_from_server_py(text):
-    match = re.search(r'__version__\s*=\s*["\'](.+?)["\']', text)
+    match = re.search(r"""^__version__\s*=\s*["']([^"']+)["']""", text, re.MULTILINE)
     return match.group(1) if match else ""
 
 
 def _latest_version_from_github():
-    versions = []
-    try:
-        payload_bytes, content_type = _http_get(
-            f"https://api.github.com/repos/{OWNER}/{REPO}/releases/latest",
-            timeout=30,
-        )
-        if _payload_is_html(payload_bytes, content_type):
-            raise RuntimeError("GitHub API 返回了 HTML")
-        version = _version_from_json_release(json.loads(payload_bytes.decode("utf-8")))
-        if version:
-            versions.append(version)
-    except Exception as exc:
-        print(f"  - ⚠️ GitHub Release API 不可用: {exc}")
-    try:
-        payload_bytes, content_type = _http_get(
-            f"https://raw.githubusercontent.com/{OWNER}/{REPO}/main/server/server.py",
-            timeout=30,
-        )
-        if _payload_is_html(payload_bytes, content_type):
-            raise RuntimeError("GitHub raw 返回了 HTML")
-        version = _version_from_server_py(payload_bytes.decode("utf-8"))
-        if version:
-            versions.append(version)
-    except Exception as exc:
-        print(f"  - ⚠️ GitHub raw 版本检查不可用: {exc}")
-    if not versions:
-        raise RuntimeError("GitHub 无法确定远程版本")
-    return max(versions, key=_version_tuple)
+    payload, content_type = _http_get(
+        f"https://raw.githubusercontent.com/{OWNER}/{REPO}/main/server/server.py", timeout=30
+    )
+    if _payload_is_html(payload, content_type):
+        raise ValueError("GitHub 返回了 HTML")
+    version = _version_from_server_py(payload.decode("utf-8"))
+    if not version:
+        raise ValueError("无法读取个人版 Server 版本")
+    return version
 
 
-def _latest_version_from_gitee():
-    versions = []
-    try:
-        payload_bytes, content_type = _http_get(
-            f"https://gitee.com/api/v5/repos/{OWNER}/{REPO}/releases/latest",
-            timeout=30,
-        )
-        if _payload_is_html(payload_bytes, content_type):
-            raise RuntimeError("Gitee API 返回了 HTML 安全验证页")
-        version = _version_from_json_release(json.loads(payload_bytes.decode("utf-8")))
-        if version:
-            versions.append(version)
-    except Exception as exc:
-        print(f"  - ⚠️ Gitee Release API 不可用: {exc}")
-    try:
-        payload_bytes, content_type = _http_get(
-            f"https://gitee.com/{OWNER}/{REPO}/raw/main/server/server.py",
-            timeout=30,
-        )
-        if _payload_is_html(payload_bytes, content_type):
-            raise RuntimeError("Gitee raw 返回了 HTML 安全验证页")
-        version = _version_from_server_py(payload_bytes.decode("utf-8"))
-        if version:
-            versions.append(version)
-    except Exception as exc:
-        print(f"  - ⚠️ Gitee raw 版本检查不可用: {exc}")
-    if not versions:
-        raise RuntimeError("Gitee 无法确定远程版本")
-    return max(versions, key=_version_tuple)
-
-
-def _notice_urls(update_source="gitee"):
-    gitee_url = f"https://gitee.com/{OWNER}/{REPO}/raw/main/{NOTICE_RELATIVE_PATH}"
-    github_url = f"https://raw.githubusercontent.com/{OWNER}/{REPO}/main/{NOTICE_RELATIVE_PATH}"
-    return [
-        gitee_url if source == "gitee" else github_url
-        for source in _source_order(update_source)
-    ]
+def _notice_urls(update_source="github"):
+    return [f"https://raw.githubusercontent.com/{OWNER}/{REPO}/main/{NOTICE_RELATIVE_PATH}"]
 
 
 def _notice_applies(notice, local_version):
@@ -465,7 +364,7 @@ def _local_notice_path():
     return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "notice.json")
 
 
-def _load_notice_payload(update_source="gitee"):
+def _load_notice_payload(update_source="github"):
     for url in _notice_urls(update_source):
         try:
             payload_bytes, content_type = _http_get(url, timeout=NOTICE_TIMEOUT)
@@ -487,7 +386,7 @@ def _load_notice_payload(update_source="gitee"):
     return None, None
 
 
-def fetch_and_show_notices(local_version, update_source="gitee"):
+def fetch_and_show_notices(local_version, update_source="github"):
     """Fetch live notices from the repo. Network failures never block startup."""
     try:
         payload, _source = _load_notice_payload(update_source)
@@ -503,26 +402,13 @@ def fetch_and_show_notices(local_version, update_source="gitee"):
 
 
 def check_for_updates(local_version, update_source="github"):
-    print("🔍 [自动更新] 正在检查 Server 更新...")
-    print("   将同时尝试 GitHub 与 Gitee，优先使用配置的更新源。")
-    found = []
-    for source in _source_order(update_source):
-        try:
-            if source == "github":
-                version = _latest_version_from_github()
-            else:
-                version = _latest_version_from_gitee()
-            print(f"  - {source}: {version}")
-            found.append((source, version))
-        except Exception as exc:
-            print(f"  - ⚠️ {source} 检查失败: {exc}")
-    if not found:
-        print("⚠️ [自动更新] 所有更新源都无法确定远程版本，已跳过。\n")
+    print(f"🔍 正在检查 {OWNER}/{REPO} 的 Server 更新...")
+    try:
+        remote_version = _latest_version_from_github()
+    except (OSError, ValueError) as exc:
+        print(f"⚠️ 无法检查个人版更新：{exc}")
         return None
-    source, remote_version = max(found, key=lambda item: _version_tuple(item[1]))
     if _version_tuple(remote_version) > _version_tuple(local_version):
-        if source != _source_order(update_source)[0]:
-            print(f"💡 配置源没有更新的版本，将使用 {source} 上的 {remote_version}。")
         return local_version, remote_version
-    print("✅ [自动更新] 您的 Server 已是最新版本。\n")
+    print("✅ 您的 Server 已是最新版本。")
     return None
