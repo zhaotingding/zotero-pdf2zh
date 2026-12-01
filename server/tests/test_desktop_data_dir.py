@@ -16,7 +16,7 @@ class DesktopDataDirectoryTest(unittest.TestCase):
         from utils import local_service
 
         with TemporaryDirectory() as temp:
-            folder = Path(temp)
+            folder = Path(temp).resolve()
             service = folder / "研究 checkout" / "server" / "server.py"
             service.parent.mkdir(parents=True)
             service.touch()
@@ -36,7 +36,7 @@ class DesktopDataDirectoryTest(unittest.TestCase):
                 local_service.main()
                 command = spawn.call_args.args[0]
                 self.assertEqual(
-                    command, [str(Path(sys.executable).resolve()), str(service), *args]
+                    command, [str(Path(sys.executable).absolute()), str(service), *args]
                 )
                 self.assertEqual(Path(spawn.call_args.kwargs["cwd"]), folder)
                 self.assertEqual(

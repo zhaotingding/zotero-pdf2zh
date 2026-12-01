@@ -111,7 +111,8 @@ def main():
                 previous = {}
             if (
                 isinstance(previous, dict)
-                and previous.get("server") == str(SERVER)
+                and isinstance(previous.get("server"), str)
+                and Path(previous["server"]).resolve() == SERVER.resolve()
                 and previous.get("cwd")
                 and Path(previous["cwd"]).is_dir()
                 and isinstance(previous.get("arguments"), list)
@@ -132,7 +133,7 @@ def main():
         remember_service(SERVER, SERVER.parent, args, SERVER.parent)
         return
     record = json.loads(registration_file().read_text(encoding="utf-8"))
-    if Path(record["server"]) != SERVER or Path(record["python"]) != console_python():
+    if Path(record["server"]).resolve() != SERVER.resolve() or Path(record["python"]) != console_python():
         raise ValueError("本地 PDF2zh 登记位置已改变，请在 Zotero 设置中重新选择服务。")
     if not port_in_use():
         launch_service(

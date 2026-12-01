@@ -28,8 +28,8 @@ jobs:
                   python-version: "3.12"
             - name: Install real-engine config dependencies
               run: |
-                  python -m pip install --disable-pip-version-check "pydantic>=2.10,<3" toml packaging
-                  python -m pip install --disable-pip-version-check --no-deps "pdf2zh-next==2.9.0"
+                  python -m pip install --disable-pip-version-check "pdf2zh-next==2.9.0" toml packaging
+                  python -m pip check
             - name: Verify thinking controls without model API requests
               env:
                   PYTHONPATH: server

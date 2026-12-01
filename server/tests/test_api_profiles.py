@@ -82,7 +82,8 @@ class ApiProfileTests(unittest.TestCase):
                 paths.append(path)
                 with (
                     patch.dict(os.environ, environment, clear=True),
-                    patch.object(sys, "argv", command),
+                    # A Python script launcher consumes its interpreter and script arguments.
+                    patch.object(sys, "argv", ["pdf2zh_next", *command[command.index(str(source)):]]),
                     patch.object(manager, "_default_config_file_path", defaults),
                     patch.object(manager, "_update_version_default_config"),
                     patch.object(

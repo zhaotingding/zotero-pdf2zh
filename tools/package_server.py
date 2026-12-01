@@ -55,7 +55,10 @@ def build(root, output):
                 if source.is_symlink() or any((root / parent).is_symlink() for parent in Path(name).parents if parent != Path(".")):
                     raise ValueError('Symlinks are not distributable: ' + name)
                 data = source.read_bytes()
-                archive.writestr(name, data)
+                info = zipfile.ZipInfo(name)
+                info.create_system = 3
+                info.external_attr = (0o100755 if name.endswith('.sh') else 0o100644) << 16
+                archive.writestr(info, data, zipfile.ZIP_DEFLATED)
                 entries.append({'path': name, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
         with zipfile.ZipFile(temporary) as archive:
             if archive.testzip() or set(archive.namelist()) != set(files):
