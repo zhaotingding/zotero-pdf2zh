@@ -10,6 +10,11 @@ on:
             - "server/utils/table_runtime.py"
             - "server/tests/test_deepseek_flash_patch.py"
             - ".github/workflows/deepseek-flash-hook-ci.yml"
+            - ".github/workflows/pdf2zh-legacy-cli-ci.yml"
+            - ".github/actions/legacy-cli-smoke/action.yml"
+            - "server/utils/pdf2zh_font_retry.py"
+            - "server/server.py"
+            - "server/tests/test_pdf2zh_font_retry.py"
 
 permissions:
     contents: read
@@ -20,6 +25,7 @@ jobs:
             fail-fast: false
             matrix:
                 os: [ubuntu-latest, windows-latest, macos-latest]
+        timeout-minutes: 25
         runs-on: ${{ matrix.os }}
         steps:
             - uses: actions/checkout@v4
@@ -34,3 +40,8 @@ jobs:
               env:
                   PYTHONPATH: server
               run: python -m unittest discover -s server/tests -p 'test_deepseek_flash_patch.py'
+            # One hosted Apple Silicon runner verifies both actual engines.
+            # The composite action creates a fresh venv before installing the legacy CLI.
+            - name: Verify the released legacy CLI on this macOS runner
+              if: runner.os == 'macOS' && !cancelled()
+              uses: ./.github/actions/legacy-cli-smoke
