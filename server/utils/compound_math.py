@@ -607,6 +607,8 @@ def _visual_groups(formulas, paints, rules, edits):
             if not chr(code).isspace():
                 glyphs[code, x, y].append(paint.index)
     for formula in formulas:
+        if formula.boundary_warning:
+            continue
         expected = {g.key for g in formula.glyphs}
         operators = [glyphs.get(key, ()) for key in expected]
         if any(len(found) != 1 for found in operators):

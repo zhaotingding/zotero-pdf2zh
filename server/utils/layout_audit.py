@@ -856,6 +856,9 @@ def _missing_formula_groups(src, dst):
         targets[glyph.char].append(glyph)
     used = set()
     for formula in formulas:
+        if formula.boundary_warning:
+            yield Issue("行内公式边界", formula.box, repairable=False, detail=formula.boundary_warning)
+            continue
         ax, ay = formula.anchor.origin
         matched = None
         for anchor in sorted(targets[formula.anchor.char], key=lambda g: abs(g.y - ay)):
@@ -888,7 +891,12 @@ def _missing_formula_groups(src, dst):
                 break
         if matched is not None:
             used.update(matched)
-        elif not _unchanged_patch(src, dst, formula.box):
+        elif not (
+            _unchanged_patch(src, dst, formula.box)
+            and all(_unchanged_patch(src, dst, pdf.Rect(g.bounds)) for g in formula.glyphs)
+        ):
+            # A small terminal glyph can disappear within the whole-box pixel
+            # tolerance. The fallback must also witness the ink in each glyph box.
             yield Issue(
                 "行内公式整体", formula.box, repairable=False,
                 detail="缺少能同时对应全部符号、括号和脚标的译侧公式",

@@ -45,12 +45,16 @@ _DIACRITIC = r"[\u0300-\u036fˆ˜¯ˉ˙¨ˇ˘]"
 _VALUE = re.compile(
     rf"(?<!\w)(?:\d+(?:\.\d+)?|\.\d+|{_DIACRITIC}?{_LETTER}{_DIACRITIC}?)(?!\w)"
 )
-_RELATIONS = frozenset("=<>≈≃≅≡≠≤≥≪≫∈∉∋⊂⊃⊆⊇∝→↔")
+MATH_RELATIONS = frozenset("=<>≈≃≅≡≠≤≥≪≫∈∉∋⊂⊃⊆⊇∝→↔")
 _ASCII_OPERATORS = frozenset("+-*/^:!·")
 _BRACKETS = {"(": ")", "[": "]", "{": "}"}
 _ARG_WORD = re.compile(rf"(?:{_FUNCTIONS})\Z")
 _ACCENTS = frozenset("^ˆ˜~¯ˉ˙¨ˇ˘´`→")
 _PRIMES = frozenset("′″‴")
+_COEFFICIENT = r"(?<!\w)(?:\d+(?:\.\d+)?|\.\d+)"
+_COEFFICIENT_CALL = re.compile(rf"{_COEFFICIENT}\s*{_LETTER}\w*[(\[]")
+_COEFFICIENT_VALUE = re.compile(rf"{_COEFFICIENT}{_LETTER}\w*")
+_GREEK_TERM = re.compile(r"(?<!\w)[α-ωΑ-Ω]+(?!\w)")
 
 
 def script_side(base, script):
@@ -162,18 +166,63 @@ def _bracket_atoms(text):
     return ranges
 
 
-def math_ranges(text):
-    """Recognise function calls and maximal chains joined by a mathematical relation."""
+def math_connector(char):
+    return char in MATH_RELATIONS or char in _ASCII_OPERATORS or unicodedata.category(char) == "Sm"
+
+
+def mathematical_word(word):
+    return bool(_ARG_WORD.fullmatch(word) or _GREEK_TERM.fullmatch(word))
+
+
+def _implicit_product(text, end, left, right, grouped_right):
+    """Recognise juxtaposed operands but leave adjacent body words in the prose."""
+    previous = text[end - 1]
+    if left == end:
+        return previous in ")]}" or text[left] in "([{"
+    if grouped_right:
+        single = previous.isalpha() and (end == 1 or not text[end - 2].isalnum())
+        return previous in ")]}" or previous.isdigit() or (single and previous not in ("a", "I"))
+    if previous not in ")]}" and not previous.isdigit():
+        return False
+    # A standalone 'a' or 'I' before more prose can start an English phrase.
+    return not (text[left:right] in ("a", "I") and re.match(r"\s+[^\W\d_]{2,}", text[right:]))
+
+
+def _postfix_end(text, end):
+    while end < len(text):
+        char = text[end]
+        script = unicodedata.decomposition(char).startswith(("<super>", "<sub>"))
+        if char not in _PRIMES and char != "!" and not script:
+            break
+        end += 1
+    return end
+
+
+def math_ranges(text, *, connected=False):
+    """Yield calls and maximal relations. Visual layout also needs products without a relation."""
     brackets = _bracket_atoms(text)
     atoms = [*brackets.items(), *(match.span() for match in _VALUE.finditer(text))]
+    calls = set()
     for match in _CALL.finditer(text):
         end = brackets.get(match.end() - 1)
         if end is not None:
             atoms.append((match.start(), end))
+            calls.add(match.start())
             yield "call", match.start(), end
+    if connected:
+        # A coefficient and its call can share a run (2h(z)). Keep the normal
+        # word boundaries for the ordinary paint-order marker.
+        atoms.extend(match.span() for match in _COEFFICIENT_VALUE.finditer(text))
+        atoms.extend(match.span() for match in _GREEK_TERM.finditer(text))
+        for match in _COEFFICIENT_CALL.finditer(text):
+            end = brackets.get(match.end() - 1)
+            if end is not None:
+                atoms.append((match.start(), end))
+                calls.add(match.start())
+                yield "call", match.start(), end
 
     # 先取完整操作数（函数、括号组、变量或数值），避免将下标、闭括号或小数截在等号外。
-    def relation(left, right):
+    def chain(left, right, related):
         # 一元运算符可以是关系式的第一个字形；正文中的连字符仍留在原处。
         while left and text[left - 1] in "√∛∜∇∂":
             left -= 1
@@ -183,29 +232,29 @@ def math_ranges(text):
             and (left == 1 or not text[left - 2].isalnum())
         ):
             left -= 1
-        return "relation", left, right
+        return "relation" if related else "chain", left, right
 
     start = end = None
     has_relation = False
     for left, right in sorted(atoms, key=lambda item: (item[0], -item[1])):
+        if connected:
+            right = _postfix_end(text, right)
         if end is not None:
             if left < end:
                 continue
             ops = "".join(_normal(text[end:left]).split())
-            if ops and all(
-                c in _RELATIONS
-                or c in _ASCII_OPERATORS
-                or unicodedata.category(c) == "Sm"
-                for c in ops
-            ):
-                has_relation |= not _RELATIONS.isdisjoint(ops)
+            implicit_product = connected and not ops and _implicit_product(
+                text, end, left, right, left in brackets or left in calls
+            )
+            if (ops and all(math_connector(c) for c in ops)) or implicit_product:
+                has_relation |= not MATH_RELATIONS.isdisjoint(ops)
                 end = right
                 continue
-            if has_relation:
-                yield relation(start, end)
+            if has_relation or connected:
+                yield chain(start, end, has_relation)
         start, end, has_relation = left, right, False
-    if has_relation:
-        yield relation(start, end)
+    if start is not None and (has_relation or connected):
+        yield chain(start, end, has_relation)
 
 
 def _line_text(line):
