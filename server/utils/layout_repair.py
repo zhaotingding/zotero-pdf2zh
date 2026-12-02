@@ -313,7 +313,7 @@ def _run_page(doc, original, index, src, slot, repair, source_lang, target_lang)
                 .convert("L")
             )
 
-        before = PageInk(work, render_final)
+        before = PageInk(work, render_final, final_view=lambda: (doc[slot.ordinal], clip.tl))
         issues = inspect_page(src, before)
         warning = delivery_warning(src, before, source_lang, target_lang)
         page_issue = Issue(warning, src.page.rect, repairable=False, page_level=True) if warning else None

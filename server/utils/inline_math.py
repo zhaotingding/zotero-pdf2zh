@@ -321,8 +321,8 @@ def _family(name):
     return re.sub(r"[\s-]", "", name.lstrip("/").split("+")[-1])
 
 
-def _mark_horizontal(glyphs, selected):
-    # 按主字形划分行、解析调用和关系式，匹配后连同附属字形一起保护。
+def script_lines(glyphs):
+    """Group base glyphs and their scripts into physical lines in paint order."""
     line = []
     for i, end in script_ranges(glyphs, include_plain=True):
         g = glyphs[i]
@@ -334,10 +334,16 @@ def _mark_horizontal(glyphs, selected):
                 or g.x < prev.x - 0.7 * em
                 or g.x > max(ch.right for ch in line[-1]) + 2.2 * em
             ):
-                _mark_line(line, selected)
+                yield line
                 line = []
         line.append(glyphs[i:end])
-    _mark_line(line, selected)
+    if line:
+        yield line
+
+
+def _mark_horizontal(glyphs, selected):
+    for line in script_lines(glyphs):
+        _mark_line(line, selected)
 
 
 def inline_slots(page, fraction_bars=()):

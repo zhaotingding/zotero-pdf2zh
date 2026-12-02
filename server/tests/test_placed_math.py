@@ -1,0 +1,186 @@
+"""Publisher clips, ordinary justified text, and final visible PDF ink."""
+
+import shutil
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pymupdf as pdf
+from utils import compound_math
+from utils.inline_fractions import finalize_inline_fonts
+from utils.layout_audit import (
+    PageInk,
+    _missing_formula_groups,
+    _scattered_formula_issues,
+)
+from utils.placed_math import FlowNote, find_flow_formulas, find_placed_formulas
+from utils.text_layout import align_text_boxes
+
+
+def with_clip(doc, page, program):
+    ref = doc.get_new_xref()
+    doc.update_object(ref, "<<>>")
+    doc.update_stream(ref, page.read_contents() + b"\n" + program)
+    page.set_contents(ref)
+
+
+def clipped_sample(doc):
+    page = doc.new_page(width=240, height=120)
+    page.insert_font(fontname="B", fontbuffer=pdf.Font("tiro").buffer, set_simple=True)
+    page.insert_text((10, 55), "A ratio of", fontname="B", fontsize=10)
+    page.insert_text((137, 55), "remains useful.", fontname="B", fontsize=10)
+    # Rules, identifiers and punctuation are separate jobs; one script is even
+    # drawn outside the graphics-state scope, but inside the same printed box.
+    with_clip(
+        doc,
+        page,
+        b"""
+q 68 54 59 24 re W n 0 g
+83 63 21 0.6 re f  108 59 m 109 59 l 111 65 l 110 65 l h f
+BT /B 10 Tf 1 0 0 1 72 63 Tm (=) Tj 1 0 0 1 114 63 Tm <29> Tj ET Q
+BT /B 5 Tf 1 0 0 1 98 56 Tm (k) Tj ET
+q 68 54 59 24 re W n BT /B 8 Tf 1 0 0 1 88 66 Tm (J) Tj
+1 0 0 1 91 58 Tm (K) Tj ET Q
+""",
+    )
+    return page
+
+
+class PlacedMathTests(unittest.TestCase):
+    def test_visible_scattering_is_reported_even_without_a_source_clip(self):
+        with pdf.open() as original, pdf.open() as translated:
+            src, dst = original.new_page(), translated.new_page()
+            src.insert_text((20, 42), "Keep the operands with their functions.")
+            dst.insert_text((20, 42), "The result is () + () Q a s.")
+            self.assertFalse(PageInk(src).source_formulas)
+            self.assertEqual(
+                [v.kind for v in _scattered_formula_issues(PageInk(src), PageInk(dst))],
+                ["译侧公式字符离散"],
+            )
+            src.insert_text((20, 82), "Literal example: () + () Q a s.")
+            self.assertFalse(list(_scattered_formula_issues(PageInk(src), PageInk(dst))))
+
+    def test_unknown_notation_moves_as_one_object_with_its_visible_rules(self):
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp, "source.pdf")
+            with pdf.open() as doc:
+                clipped_sample(doc)
+                doc.save(source)
+            with pdf.open(source) as original:
+                formulas = find_placed_formulas(original[0])
+                self.assertEqual(len(formulas), 1)
+                self.assertEqual(set(formulas[0].text), set("=JKk)"))
+                self.assertEqual(len(formulas[0].paths), 2)
+                with compound_math.prepare_compound_math(str(source)) as (marked, maps):
+                    self.assertEqual(len(maps), 1)
+                    restored = Path(tmp, "mono.pdf")
+                    shutil.copyfile(marked, restored)
+                    finalize_inline_fonts([str(restored)], maps)
+                    with pdf.open(restored) as doc, pdf.open() as translated:
+                        self.assertTrue(compound_math._same_ink(original[0], doc[0]))
+                        page = translated.new_page(width=260, height=150)
+                        page.show_pdf_page(pdf.Rect(10, 15, 250, 135), doc, 0)
+                        src = PageInk(original[0])
+                        self.assertFalse(list(_missing_formula_groups(src, PageInk(page))))
+                        with pdf.open() as spread:
+                            side = spread.new_page(width=520, height=150)
+                            side.show_pdf_page(pdf.Rect(260, 0, 520, 150), translated, 0)
+                            side.draw_rect((352.7, 70.8, 374.3, 72.5), color=None, fill=(1, 1, 1))
+                            final = PageInk(page, final_view=lambda: (side, pdf.Point(260, 0)))
+                            self.assertIn(
+                                "独立排印公式",
+                                [i.kind for i in _missing_formula_groups(src, final)],
+                            )
+                        # Leave ALL text and the reported draw operations present;
+                        # actually cover only the fraction bar with opaque white.
+                        page.draw_rect((92.7, 70.8, 114.3, 72.5), color=None, fill=(1, 1, 1))
+                        self.assertIn(
+                            "独立排印公式",
+                            [i.kind for i in _missing_formula_groups(src, PageInk(page))],
+                        )
+
+    def test_a_clip_containing_two_lines_of_prose_is_not_a_formula(self):
+        with pdf.open() as doc:
+            p = doc.new_page(width=250, height=120)
+            p.insert_font(fontname="B", fontbuffer=pdf.Font("tiro").buffer, set_simple=True)
+            with_clip(
+                doc,
+                p,
+                b"q 10 10 230 40 re W n BT /B 9 Tf 1 0 0 1 12 39 Tm "
+                rb"(Measured results in the first group \(a\)) Tj "
+                b"1 0 0 1 12 26 Tm (Another column contains values.) Tj ET Q",
+            )
+            self.assertFalse(find_placed_formulas(p))
+
+    def test_wrapped_relation_preserves_scripts_and_surrounding_prose(self):
+        with TemporaryDirectory() as tmp, pdf.open() as original:
+            p = original.new_page(width=225, height=105)
+            p.insert_font(fontname="B", fontbuffer=pdf.Font("tiro").buffer, set_simple=True)
+            with_clip(
+                original,
+                p,
+                rb"""
+0.13 g BT /B 10 Tf 1.04 0 0 1 12 70 Tm (We update a value:  ) Tj
+(Z) Tj /B 7 Tf 1.04 0 0 1 102 68.5 Tm (i) Tj
+/B 10 Tf 1.04 0 0 1 105 70 Tm [(\(x\) = Z\(x,) -3] TJ
+1.04 0 0 1 12 58 Tm (y\) + z; this term remains in the paragraph) Tj ET
+""",
+            )
+            edge = p.get_texttrace()[-1]["chars"][-1][3][2]
+            # A bibliographic superscript on the continuation line crosses the
+            # space between lines. Its temporary baseline belongs to the prose.
+            with_clip(original, p, f"BT /B 6 Tf 1 0 0 1 {edge:.3f} 61 Tm (27) Tj ET".encode())
+            flows = find_flow_formulas(p, [])
+            self.assertEqual(
+                [f.text for f in flows if not isinstance(f, FlowNote)], ["Zi(x)=Z(x,", "y)+z"]
+            )
+            self.assertEqual(
+                [(f.text, f.line_y) for f in flows if isinstance(f, FlowNote)], [("27", 47)]
+            )
+            src = Path(tmp, "source.pdf")
+            original.save(src)
+            with compound_math.prepare_compound_math(str(src)) as (marked, maps):
+                self.assertEqual(len(maps), 3)
+                with pdf.open(marked) as preview:
+                    article = SimpleNamespace(cls=0, xyxy=(9, 16, 217, 85))
+                    layout = SimpleNamespace(boxes=[article], names=["plain text"])
+                    align_text_boxes(preview[0], layout)
+                    self.assertEqual(len(layout.boxes), 2)
+                    self.assertLess(layout.boxes[0].xyxy[3], layout.boxes[1].xyxy[1])
+                    self.assertLess(layout.boxes[1].xyxy[1], flows[1].anchor.origin[1])
+                target = Path(tmp, "mono.pdf")
+                shutil.copyfile(marked, target)
+                finalize_inline_fonts([str(target)], maps)
+                with pdf.open(target) as result:
+                    self.assertTrue(compound_math._same_ink(p, result[0]))
+                    self.assertIn("this term remains", result[0].get_text())
+                    self.assertFalse(list(_missing_formula_groups(PageInk(p), PageInk(result[0]))))
+
+    def test_failed_new_round_trip_keeps_previous_fraction_protection(self):
+        with TemporaryDirectory() as tmp, pdf.open() as doc:
+            p = doc.new_page(width=200, height=90)
+            p.insert_font(fontname="B", fontbuffer=pdf.Font("tiro").buffer, set_simple=True)
+            p.insert_text((65, 38), "n", fontname="B", fontsize=8)
+            p.draw_line((63, 40), (73, 40), width=0.45)
+            p.insert_text((65, 47), "m", fontname="B", fontsize=8)
+            src = Path(tmp, "ratio.pdf")
+            doc.save(src)
+            real = compound_math._unchanged_pages
+            calls = []
+
+            def reject_first(*args):
+                calls.append(1)
+                return set() if len(calls) == 1 else real(*args)
+
+            with (
+                patch.object(compound_math, "_unchanged_pages", reject_first),
+                compound_math.prepare_compound_math(str(src)) as (_, maps),
+            ):
+                self.assertTrue(maps)
+            self.assertEqual(len(calls), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,6 +1,7 @@
 """Keep complete source words when two detector boxes describe the same paragraph."""
 
 import string
+from copy import copy
 
 import pymupdf as pdf
 
@@ -84,6 +85,52 @@ def _align_heading_boundary(page, layout):
         layout.boxes = [box for box in layout.boxes if id(box) not in duplicates]
 
 
+def _separate_formula_rows(page, layout):
+    # The native paragraph finder sometimes puts the end of one printed line
+    # and its mathematical continuation into a single disjoint placeholder.
+    candidates = {}
+    for ref, _, kind, face, *_ in page.get_fonts():
+        if kind == "Type3" and face == "CMMICompound":
+            key, value = page.parent.xref_get_key(ref, "PDF2zhFlowBreak")
+            if key == "array":
+                fields = value.strip("[]").split()
+                if len(fields) == 3:
+                    try:
+                        candidates[f"Type3 ({ref} 0 R)"] = tuple(map(float, fields))
+                    except ValueError:
+                        continue
+    if not candidates:
+        return
+    # A shared font dictionary may contain markers belonging to another page.
+    breaks = set()
+    for span in page.get_texttrace():
+        marker = candidates.get(span["font"])
+        if marker and span["type"] == 0 and span["opacity"] > 0:
+            x, top, bottom = marker
+            if any(
+                abs(pos[0] - x) < 0.5 * span["size"]
+                and bottom < pos[1] < bottom + 1.5 * span["size"]
+                for _, _, pos, _ in span["chars"]
+            ):
+                breaks.add(marker)
+    for x, top, bottom in sorted(breaks, key=lambda b: b[1]):
+        owners = [
+            b
+            for b in layout.boxes
+            if layout.names[b.cls] == "plain text"
+            and b.xyxy[0] - 2 <= x < b.xyxy[2]
+            and b.xyxy[1] + 3 < top < bottom < b.xyxy[3] - 3
+        ]
+        if len(owners) != 1:
+            continue
+        above = owners[0]
+        left, y0, right, y1 = above.xyxy
+        below = copy(above)
+        above.xyxy = (left, y0, right, top)
+        below.xyxy = (left, bottom, right, y1)
+        layout.boxes.insert(layout.boxes.index(above) + 1, below)
+
+
 def align_text_boxes(page, layout):
     if page.rotation or page.cropbox != page.rect:
         return
@@ -124,6 +171,7 @@ def align_text_boxes(page, layout):
                 break
     if remove:
         layout.boxes = [box for i, box in enumerate(layout.boxes) if i not in remove]
+    _separate_formula_rows(page, layout)
 
 
 def _install_layout_filter():

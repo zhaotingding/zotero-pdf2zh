@@ -2,7 +2,7 @@
 
 import math
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import pairwise
@@ -17,6 +17,13 @@ from utils.compound_math import (
     math_words_only,
 )
 from utils.inline_script_audit import misplaced_scripts
+from utils.placed_math import (
+    FlowFormula,
+    FlowNote,
+    PlacedFormula,
+    find_flow_formulas,
+    find_placed_formulas,
+)
 from utils.table_audit import header_offsets, rules_match, table_features
 from utils.text_layout import latin_words
 from utils.vector_figures import CAPTION, _lines
@@ -93,9 +100,10 @@ def _colored(draw):
 
 
 class PageInk:
-    def __init__(self, page, render=None):
+    def __init__(self, page, render=None, final_view=None):
         self.page = page
         self.render = render
+        self.final_view = final_view
         # 普通论文按 216 dpi 核对，超大页面限制整页光栅内存。
         self.zoom = min(
             3.0,
@@ -210,7 +218,9 @@ class PageInk:
                     )
                 face, em = names[name], float(a[1])
             elif len(a) == 9 and a[6] == b"Tm" and a[-1] == b"Tj":
-                glyphs.append((face, float(a[4]), -float(a[5]), em * float(a[3])))
+                # For a horizontal run MuPDF's texttrace size follows the text
+                # x-axis. Justified body fonts can scale x independently of y.
+                glyphs.append((face, float(a[4]), -float(a[5]), em * float(a[0])))
             elif len(a) == 6 and a[-2:] == [b"re", b"f"]:
                 x, y, w, h = map(float, a[:4])
                 bars.append(pdf.Rect(x, -y - h, x + w, -y))
@@ -302,6 +312,14 @@ class PageInk:
             for j in range(iy - 1, iy + 2)
             for p in self.bins.get((g.face, g.char, i, j), ())
         )
+
+    @cached_property
+    def source_formulas(self):
+        placed = find_placed_formulas(self.page)
+        groups = placed + [f for f in find_flow_formulas(self.page, placed) if not isinstance(f, FlowNote)]
+        claimed = {g.key for f in groups for g in f.glyphs}
+        return groups + [f for f in find_visual_formulas(self.page)
+                         if not all(g.key in claimed for g in f.glyphs)]
 
     @cached_property
     def table_features(self):
@@ -828,34 +846,74 @@ def _blank_issues(src, dst, blanks):
             candidates = [
                 i
                 for i, r in raw.items()
-                if abs(r.width - bar.width) < 0.5
-                and abs(r.y0 - bar.y0) < 65
-                and dst.has_bar(r)
+                if abs(r.width - bar.width) < 0.5 and abs(r.y0 - bar.y0) < 65 and dst.has_bar(r)
             ]
-            exact = [
-                i
-                for i in candidates
-                if max(abs(a - b) for a, b in zip(raw[i], bar)) < 0.3
-            ]
+            exact = [i for i in candidates if max(abs(a - b) for a, b in zip(raw[i], bar)) < 0.3]
             matches = exact or candidates
             if len(matches) == 1:
                 del raw[matches[0]]
                 correct = True
         if residual or not correct:
-            yield Issue(
-                "填空横线", bar, repairable=False, detail="填空线没有独占对应的译文空位"
-            )
+            yield Issue("填空横线", bar, repairable=False, detail="填空线没有独占对应的译文空位")
+
+
+def _placed_ink(src, dst, formula, x, y, scale):
+    """Verify actual output ink, including each rule, after translation and scaling."""
+    ax, ay = formula.anchor.origin
+    area = (formula.box + (-0.4, -0.4, 0.4, 0.4)) & src.page.rect
+    if formula.clip is not None:
+        area &= formula.clip
+    # Render the translated crop at the same effective DPI as the source.
+    # Magnifying a previously rasterised small fraction loses its thin rules.
+    zoom = 6
+    normal = pdf.Matrix(zoom, zoom)
+
+    def crop(ink, factor, dx, dy):
+        page, offset = ink.final_view() if ink.final_view else (ink.page, pdf.Point(0, 0))
+        tx, ty = dx + offset.x, dy + offset.y
+        placement = pdf.Matrix(factor, 0, 0, factor, tx, ty)
+        pix = page.get_pixmap(
+            matrix=~placement * normal, clip=area * placement, colorspace=pdf.csGRAY, annots=False
+        )
+        return pdf.IRect(pix.irect), pix.pil_image()
+
+    sa, source = crop(src, 1, 0, 0)
+    da, dest = crop(dst, scale, x - ax * scale, y - ay * scale)
+    b = area * normal
+    bounds = (
+        pdf.IRect(math.ceil(b.x0), math.ceil(b.y0), math.floor(b.x1), math.floor(b.y1)) & sa & da
+    )
+    if bounds.is_empty:
+        return False
+
+    def aligned(image, rect):
+        return image.crop(
+            (bounds.x0 - rect.x0, bounds.y0 - rect.y0, bounds.x1 - rect.x0, bounds.y1 - rect.y0)
+        )
+
+    ink = np.asarray(aligned(source, sa)) < 125
+    missing = ink & (np.asarray(aligned(dest, da).filter(ImageFilter.MinFilter(3))) > 192)
+    # Ignore a bordering prose glyph at a line edge, but check each source
+    # component separately. A tiny missing bar cannot hide in a large fraction.
+    for rect in [*(g.bounds for g in formula.glyphs), *formula.paths]:
+        r = (pdf.Rect(rect) * normal).irect & bounds
+        if r.is_empty:
+            continue
+        v = np.s_[r.y0 - bounds.y0 : r.y1 - bounds.y0, r.x0 - bounds.x0 : r.x1 - bounds.x0]
+        if missing[v].sum() > max(2, 0.09 * ink[v].sum()):
+            return False
+    return True
 
 
 def _missing_formula_groups(src, dst):
-    formulas = find_visual_formulas(src.page)
+    formulas = src.source_formulas
     if not formulas:
         return
     targets = defaultdict(list)
     for glyph in dst.glyphs:
         targets[glyph.char].append(glyph)
     used = set()
-    for formula in formulas:
+    for formula in sorted(formulas, key=lambda f: -len(f.glyphs)):
         if formula.boundary_warning:
             yield Issue("行内公式边界", formula.box, repairable=False, detail=formula.boundary_warning)
             continue
@@ -887,6 +945,10 @@ def _missing_formula_groups(src, dst):
                     break
                 selected.add(hit)
             else:
+                if isinstance(formula, PlacedFormula) and not _placed_ink(
+                    src, dst, formula, anchor.x, anchor.y, scale
+                ):
+                    continue
                 matched = selected
                 break
         if matched is not None:
@@ -894,11 +956,15 @@ def _missing_formula_groups(src, dst):
         elif not (
             _unchanged_patch(src, dst, formula.box)
             and all(_unchanged_patch(src, dst, pdf.Rect(g.bounds)) for g in formula.glyphs)
+            and (not isinstance(formula, PlacedFormula)
+                 or _placed_ink(src, dst, formula, ax, ay, 1))
         ):
             # A small terminal glyph can disappear within the whole-box pixel
             # tolerance. The fallback must also witness the ink in each glyph box.
             yield Issue(
-                "行内公式整体", formula.box, repairable=False,
+                ("独立排印公式" if isinstance(formula, PlacedFormula) else
+                 "正文混排公式" if isinstance(formula, FlowFormula) else "行内公式整体"),
+                formula.box, repairable=False,
                 detail="缺少能同时对应全部符号、括号和脚标的译侧公式",
             )
 
@@ -940,9 +1006,65 @@ def _overlapping_prose(page):
                 )
 
 
+_SCATTERED = re.compile(
+    r"\(\s*\)[()\s=≈±+−*/|∼→←⋅×∝,\-]*\(\s*\)[()\s=≈±+−*/|∼→←⋅×∝,\-]*"
+    r"[A-Za-zα-ωΑ-Ω](?:\s+[A-Za-zα-ωΑ-Ω]\b){2,}"
+)
+
+
+def _scattered_runs(ink):
+    # Read positions on the printed baseline. PDF stream order alone can make
+    # an intact fraction look like empty parentheses followed by loose operands.
+    matches = {}
+    for lead in ink.glyphs:
+        if lead.char != "(" or lead.size <= 0:
+            continue
+        band = pdf.Rect(lead.x - 0.05 * lead.size, lead.y - 0.25 * lead.size,
+                        lead.x + 36 * lead.size, lead.y + 0.25 * lead.size)
+        row = sorted(ink.band(band), key=lambda g: g.x)
+        text, positions, last = [], [], None
+        for g in row:
+            if last:
+                right = last.right or last.x + 0.45 * last.size
+                gap = (g.x - right) / lead.size
+                if gap > 1.8:
+                    break
+                if gap > 0.12:
+                    text.append(" ")
+                    positions.append(None)
+            # Some embedded spacer fonts expose an unmapped character instead
+            # of a Unicode space. Treat it as a possible separator for this
+            # diagnostic only; never remove an output glyph.
+            text.append(" " if g.char == "\ufffd" or ord(g.char) < 32 else g.char)
+            positions.append(g)
+            last = g
+        match = _SCATTERED.match("".join(text))
+        if match:
+            end = positions[match.end()-1]
+            bounds = pdf.Rect(lead.x, lead.y-lead.size, end.right or end.x+end.size/2, lead.y+0.25*lead.size)
+            signature = "".join(match[0].split())
+            if not any(box.contains(bounds) for _, box in matches.values()):
+                matches[tuple(bounds)] = signature, bounds
+    return list(matches.values())
+
+
+def _scattered_formula_issues(src, dst):
+    suspect = _scattered_runs(dst)
+    if not suspect:
+        return
+    original = Counter(sig for sig, _ in _scattered_runs(src))
+    for signature, box in suspect:
+        if original[signature]:
+            original[signature] -= 1
+            continue
+        yield Issue("译侧公式字符离散", box, repairable=False,
+                    detail="成品同一行出现连续空括号和游离变量，在原文中无法对应这一处排列")
+
+
 def inspect_page(src, dst):
     issues = list(_split_words(src, dst))
     issues.extend(_missing_formula_groups(src, dst))
+    issues.extend(_scattered_formula_issues(src, dst))
     issues.extend(_overlapping_prose(dst.page))
     for box, destination, reason in misplaced_scripts(src, dst):
         issues.append(Issue("行内上下标位置", box, destination, repairable=False, detail=reason))

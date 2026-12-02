@@ -1,11 +1,11 @@
 import os
-from importlib.util import find_spec
-from pathlib import Path
 import socket
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import unittest
+from importlib.util import find_spec
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -52,6 +52,14 @@ class ReplayTests(unittest.TestCase):
                 sock.connect_ex(("127.0.0.1", 12345))
                 connect_ex.assert_called_once()
             self.assertNotIn("HTTPS_PROXY", os.environ)
+
+    def test_empty_math_slots_are_observed_before_the_translator_rewrites_prose(self):
+        renderer = replay.FixedProse()
+        intact = "With {v1} observations, {v2}; {v3}; this avoids bias."
+        missing = "With {v1} observations, ; ; this avoids bias."
+        for paragraph in (intact, missing, "Two adjacent delimiters: , ;"):
+            renderer.translate(paragraph)
+        self.assertEqual(renderer.empty_clauses, {missing})
 
     def test_checkout_uses_the_requested_git_object_and_only_server_sources(self):
         with TemporaryDirectory() as tmp:

@@ -1,25 +1,24 @@
 """Compare PDF2zh layout from two local Git revisions using deterministic offline text."""
 
 import argparse
-from collections import Counter
-from contextlib import ExitStack
 import hashlib
-from importlib.metadata import version
-from io import BytesIO
 import ipaddress
 import json
 import multiprocessing
 import os
-from pathlib import Path
 import re
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
+from collections import Counter
+from contextlib import ExitStack
+from importlib.metadata import version
+from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 from zipfile import ZipFile
-
 
 ROOT = Path(__file__).resolve().parents[1]
 DPI = 144
@@ -41,6 +40,7 @@ class FixedProse:
 
     def __init__(self):
         self.calls = 0
+        self.empty_clauses = set()
 
     def do_llm_translate(self, text, **kwargs):
         raise NotImplementedError  # BabelDOC probes this to select its ordinary text callback.
@@ -59,6 +59,11 @@ class FixedProse:
 
     def translate(self, text, **kwargs):
         self.calls += 1
+        # A renderer can preserve every glyph but place several expressions in
+        # one placeholder before a prose word. The now empty clauses expose it
+        # at the callback boundary, before any language model can smooth it over.
+        if re.search(r"\{\s*v\s*\d+\s*\}", text) and re.search(r"[,;，；]\s*[,;，；]", text):
+            self.empty_clauses.add(text)
 
         def word(match):
             value = match[0].lower()
@@ -177,7 +182,10 @@ def child(action, *args, script=None):
 def run_engine(source, output, work, layout):
     from babeldoc.docvision.base_doclayout import DocLayoutModel
     from babeldoc.format.pdf.high_level import translate
-    from babeldoc.format.pdf.translation_config import TranslationConfig, WatermarkOutputMode
+    from babeldoc.format.pdf.translation_config import (
+        TranslationConfig,
+        WatermarkOutputMode,
+    )
     from utils.text_layout import align_text_boxes
 
     renderer = FixedProse()
@@ -199,7 +207,8 @@ def run_engine(source, output, work, layout):
     paths = {"mono": str(result.mono_pdf_path)}
     if layout == "lr":
         paths["LR"] = str(result.dual_pdf_path)
-    write_json(work / "engine.json", {"paths": paths, "calls": renderer.calls})
+    write_json(work / "engine.json", {"paths": paths, "calls": renderer.calls,
+                                      "empty_math_clauses": sorted(renderer.empty_clauses)})
 
 
 def run_backend(checkout, source, output, work, layout):
@@ -233,6 +242,7 @@ def run_backend(checkout, source, output, work, layout):
     }
     write_json(work / "backend.json", {
         "files": result, "fixed_text_calls": engine["calls"], "warnings": config.layout_warnings,
+        "empty_math_clauses": engine["empty_math_clauses"],
     })
 
 
@@ -249,7 +259,9 @@ def compare(run, source, numbers, sides, candidate_checkout):
 
     # Both sets of output PDFs are measured with the SAME candidate-side checker.
     sys.path.insert(0, str(candidate_checkout / "server"))
+    from utils import layout_audit
     from utils.layout_audit import PageInk, _missing_formula_groups, _overlapping_prose
+    from utils.layout_repair import _page_slot, _run_page
     from utils.visual_math import find_visual_formulas
 
     rows = []
@@ -281,16 +293,20 @@ def compare(run, source, numbers, sides, candidate_checkout):
                 row["geometry_skipped"] = "Source page has rotated or cropped coordinates"
                 rows.append(row)
                 continue
-            formulas = find_visual_formulas(src)
+            src_ink = PageInk(src)
+            formulas = src_ink.source_formulas if hasattr(src_ink, "source_formulas") else find_visual_formulas(src)
             row["source_groups"] = len(formulas)
             row["source_formulas"] = [
                 {"text": f.text, "box": [round(v, 3) for v in f.box],
+                 "evidence": type(f).__name__,
                  "boundary_warning": getattr(f, "boundary_warning", "")} for f in formulas
             ]
-            src_ink = PageInk(src) if formulas else None
             for side in sides:
                 page = outputs[side, "mono"][i]
-                problems = list(_missing_formula_groups(src_ink, PageInk(page))) if formulas else []
+                dst_ink = PageInk(page)
+                problems = list(_missing_formula_groups(src_ink, dst_ink)) if formulas else []
+                if hasattr(layout_audit, "_scattered_formula_issues"):
+                    problems.extend(layout_audit._scattered_formula_issues(src_ink, dst_ink))
                 overlaps = list(_overlapping_prose(page))
                 row[side] = {
                     "formula_issues": dict(Counter(issue.kind for issue in problems)),
@@ -300,6 +316,19 @@ def compare(run, source, numbers, sides, candidate_checkout):
                     "overlapping_prose": len(overlaps),
                     "overlap_boxes": [[round(v, 3) for v in i.box] for i in overlaps],
                 }
+                if (side, "LR") in outputs and (formulas or problems):
+                    dual = outputs[side, "LR"]
+                    slot = _page_slot(dual, i, src, "LR", True)
+                    if slot is None:
+                        row[side]["LR_formula_issues"] = {"未能定位双语译侧": 1}
+                        continue
+                    # Read the translated Form and verify its ink in the final
+                    # spread. The original half must never be a positive witness.
+                    issues, _, _ = _run_page(dual, source, i, src_ink, slot, False, "en", "zh-CN")
+                    row[side]["LR_formula_issues"] = dict(Counter(
+                        issue.kind for issue in issues if issue.kind in
+                        {"行内公式整体", "行内公式边界", "独立排印公式", "正文混排公式", "译侧公式字符离散"}
+                    ))
             rows.append(row)
     return rows
 
@@ -371,12 +400,20 @@ def replay(args):
         if "LR" in row["layouts"] and not row["layouts"]["LR"]["candidate"]["source_side_text_equal"]
     ]
     report["source_side_mismatch_pages"] = source_mismatches
+    unresolved = [r["source_page"] for r in report["pages"] if r.get("geometry_skipped")
+                  or r["candidate"]["formula_issues"] or r["candidate"].get("LR_formula_issues")]
+    covered = sum(r.get("source_groups", 0) for r in report["pages"])
+    report["unresolved_formula_pages"] = unresolved
+    report["source_formula_groups"] = covered
     write_json(run / "report.json", report)
     print(f"Physical pages with pixel or text differences: {differences}")
     if source_mismatches:
         print(f"LR source-side text mismatches: {source_mismatches}")
+    print(f"Source formula groups: {covered}; unresolved or unmeasured pages: {unresolved}")
     print(run / "report.json")
-    return int(bool(source_mismatches or (args.expect_identical and differences)))
+    return int(bool(source_mismatches or (args.expect_identical and differences)
+                    or (args.require_complete_math and (unresolved or not covered
+                        or report["sides"]["candidate"]["empty_math_clauses"]))))
 
 
 def main():
@@ -401,6 +438,8 @@ def main():
     source.add_argument("--pdf", type=Path, help="Original local PDF")
     source.add_argument("--demo", action="store_true", help="Generate the included synthetic formula-tail case")
     parser.add_argument("--pages", default="all", help="1-based physical pages, e.g. 3,5-7, or all")
+    parser.add_argument("--require-complete-math", action="store_true",
+                        help="Fail if no source formula is measured, or any candidate formula remains unverified")
     parser.add_argument("--baseline", required=True, help="Local baseline Git revision")
     parser.add_argument("--candidate", default="HEAD", help="Local candidate Git revision (default: HEAD)")
     parser.add_argument("--layout", choices=("mono", "lr"), default="mono", help="lr produces mono and side-by-side PDFs")
