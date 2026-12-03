@@ -97,6 +97,64 @@ def _lines(page):
     ]
 
 
+def _margin_badges(page, draws):
+    """Find short reverse-text labels and their adjoining printed panels."""
+    panels = [
+        d for d in draws
+        if d["fill"]
+        and d["fill_opacity"] == 1
+        and len(d["items"]) == 1
+        and d["items"][0][0] == "re"
+        and 6 <= d["rect"].height <= 32
+        and 1.5 * d["rect"].height <= d["rect"].width < 0.45 * page.rect.width
+        and (
+            d["rect"].y1 <= 0.075 * page.rect.height
+            or d["rect"].y0 >= 0.925 * page.rect.height
+        )
+    ]
+    if not panels:
+        return
+    spans = []
+    for span in page.get_texttrace():
+        if span["type"] != 0 or span["dir"] != (1, 0) or span["opacity"] != 1:
+            continue
+        text = "".join(chr(c[0]) for c in span["chars"] if 0 <= c[0] <= 0x10FFFF).strip()
+        if text:
+            color = span["color"]
+            components = color if isinstance(color, (tuple, list)) else (color,)
+            white = bool(components) and all(v is not None and v > 0.85 for v in components)
+            spans.append((pdf.Rect(span["bbox"]), span["seqno"], white, text))
+    for panel in panels:
+        fill = panel["fill"]
+        if len(fill) != 3 or min(fill) > 0.60:
+            continue
+        box = panel["rect"]
+        light = [
+            text for b, seq, white, text in spans
+            if box.contains(b) and seq > panel["seqno"] and white
+        ]
+        identity = " ".join(light).casefold()
+        if not 3 <= sum(ch.isalpha() for ch in identity) <= 32:
+            continue
+        combined = pdf.Rect(box)
+        for adjacent in panels:
+            other = adjacent["rect"]
+            if (
+                abs(other.y0 - box.y0) <= 0.9
+                and abs(other.y1 - box.y1) <= 0.9
+                and min(abs(other.x0 - box.x1), abs(other.x1 - box.x0)) <= 1
+                and any(other.contains(b) for b, _, _, _ in spans)
+            ):
+                combined |= other
+        # Keep the rim of a stroked panel too, without removing a nearby line.
+        combined = pdf.Rect((combined + (-0.25, -0.25, 0.25, 0.25)).irect) & page.rect
+        if not any(
+            b.intersects(combined) and not combined.contains(b)
+            for b, _, _, _ in spans
+        ):
+            yield identity, combined
+
+
 def _math_table_rows(page, captions, draws):
     # Repeated, coextensive rules identify rows. Only freeze data consisting
     # of mathematical expressions and terse identifiers. Headings and prose
@@ -269,6 +327,7 @@ def _display_math_regions(page, draws):
 
 def find_figures(path, skip_last=0):
     found = []
+    badges = defaultdict(list)
     with pdf.open(path) as doc, PdfReader(path) as structure:
         for index in range(max(0, len(doc) - skip_last)):
             page = doc[index]
@@ -285,6 +344,8 @@ def find_figures(path, skip_last=0):
                 if (m := CAPTION.match(text))
             ]
             draws = page.get_drawings()
+            for label, region in _margin_badges(page, draws):
+                badges[label].append(Figure(index, region))
             found.extend(Figure(index, box) for box in _display_math_regions(page, draws))
             if not captions:
                 continue
@@ -411,6 +472,13 @@ def find_figures(path, skip_last=0):
                             )
                             left.x1 = right.x0 = round((overlap.x0 + overlap.x1) / 2)
                     found.append(Figure(index, box))
+    # Moving a single styled heading out of translation is unsafe. Repeated
+    # reverse text near the paper edge establishes that it is page furniture.
+    found.extend(
+        fig for matches in badges.values() if len({fig.page for fig in matches}) > 1
+        for fig in matches
+        if not any(prior.page == fig.page and prior.box.intersects(fig.box) for prior in found)
+    )
     return found
 
 

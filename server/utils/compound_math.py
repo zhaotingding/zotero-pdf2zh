@@ -23,9 +23,17 @@ from pypdf.generic import (
     NameObject,
     NumberObject,
 )
-
 from utils.inline_accents import restore_glyph_metrics
 from utils.inline_math import _cmap, apply_paint_edits
+from utils.placed_math import (
+    FlowFormula,
+    FlowNote,
+    PlacedFormula,
+    find_flow_formulas,
+    find_placed_formulas,
+    painted_paths,
+)
+from utils.visual_math import find_visual_formulas
 
 # Operators/symbols and upright companion faces are separate in TeX's PDF fonts.
 _MATH = re.compile(
@@ -53,6 +61,8 @@ _FUNCTIONS = {
 _LARGE = re.compile(r"(?:CMEX|MathExtension)", re.IGNORECASE)
 _SPECIAL = set("∑∏∫∬∮√˜ˆ¯ˉ")
 _N = NameObject
+COMPOUND_RIGHT_PAD = 160
+COMPOUND_VERTICAL_PAD = 220
 
 
 def is_math_face(name):
@@ -92,6 +102,8 @@ class Paint:
     data: bytes
     glyphs: list
     advance: float
+    spacing: tuple = (0.0, 0.0)
+    color: tuple = ()
 
     @property
     def box(self):
@@ -110,6 +122,8 @@ class Rule:
     operations: tuple
     box: pdf.Rect
     ctm: pdf.Matrix
+    polygon: tuple = ()
+    clip: pdf.Rect | None = None
 
     @property
     def index(self):
@@ -120,14 +134,15 @@ def _trace(page):
     traces = defaultdict(list)
     for span in page.get_texttrace():
         family = span["font"].split("+")[-1]
-        plain = (
+        visible = (
             span["dir"] == (1, 0)
             and span["type"] == 0
             and span["opacity"] == 1
-            and span["color"] in ((0.0,), (0.0, 0.0, 0.0), 0.0)
         )
+        color = span["color"]
+        color = (color,) if isinstance(color, (int, float)) else tuple(color or ())
         traces[family].extend(
-            (char, plain and 0 <= char[0] <= 0x10FFFF) for char in span["chars"]
+            (char, color if visible and 0 <= char[0] <= 0x10FFFF else ()) for char in span["chars"]
         )
     return traces
 
@@ -181,7 +196,7 @@ def _fraction_labels(paints, rules, faces):
     return labels
 
 
-def _paints(page, ops, fonts, known_math, rules):
+def _paints(page, ops, fonts, known_math, rules, collect_visual=False, *, flow=False):
     # Match simple-font bytes to the actual glyphs in paint order. A different count
     # (e.g. a nested Form reusing the face) disqualifies the face on this page.
     traces = _trace(page)
@@ -192,6 +207,7 @@ def _paints(page, ops, fonts, known_math, rules):
             faces[name] = str(font.get("/BaseFont", "")).split("+")[-1].lstrip("/")
     offsets = Counter()
     text_shows = []
+    visual_shows = []
     upright_labels = set()
     text_operands = set()
     ctm = tm = pdf.Matrix(1, 1)
@@ -223,13 +239,21 @@ def _paints(page, ops, fonts, known_math, rules):
             start = offsets[family]
             offsets[family] += len(data)
             glyphs = traces.get(family, ())[start : start + len(data)]
+            colors = {color for _, color in glyphs}
+            color = next(iter(colors)) if len(colors) == 1 else ()
+            plain = bool(color) and max(color) == 0
             mx = tm * ctm
             paint = None
+            ordinary_spacing = params == defaults
             if (
                 data
                 and len(glyphs) == len(data)
-                and all(ok for _, ok in glyphs)
-                and params == defaults
+                and (plain or flow and color and max(color) < 0.5)
+                and (
+                    ordinary_spacing
+                    or collect_visual
+                    and all(params[key] == defaults[key] for key in (b"Tz", b"Ts", b"Tr"))
+                )
                 and size > 0
                 and mx.a > 0
                 and mx.d > 0
@@ -250,12 +274,13 @@ def _paints(page, ops, fonts, known_math, rules):
                     )
                 label = not math and re.fullmatch(r"[^\W\d_][\w-]*", value)
                 possible_operand = bool(rules and not math and _WORD.search(value))
-                if (
+                legacy = plain and ordinary_spacing and (
                     math
                     or label
                     or possible_operand
                     or value.strip() in {"=", ":=", "≤", "≥", "+", "−"}
-                ):
+                )
+                if legacy or collect_visual:
                     face = fonts[font]
                     widths = face.get("/Widths")
                     if widths is not None:
@@ -268,11 +293,20 @@ def _paints(page, ops, fonts, known_math, rules):
                         delta = sum(float(widths[b - first]) for b in data) - sum(
                             float(v) for v in parts if not isinstance(v, bytes)
                         )
-                        paint = Paint(i, font, size, mx.a, mx.d, data, chars, delta)
-                        if label:
-                            upright_labels.add(i)
-                        if possible_operand:
-                            text_operands.add(i)
+                        tc, tw = params[b"Tc"], params[b"Tw"]
+                        # An empty TJ has no character/word spacing. Preserve
+                        # the full advance of the original show in font units.
+                        delta += 1000 * (tc * len(data) + tw * data.count(b" ")) / size
+                        candidate = Paint(i, font, size, mx.a, mx.d, data, chars, delta,
+                                          (tc, tw), color)
+                        if collect_visual:
+                            visual_shows.append((family, candidate))
+                        if legacy:
+                            paint = candidate
+                            if label:
+                                upright_labels.add(i)
+                            if possible_operand:
+                                text_operands.add(i)
             text_shows.append((family, paint))
         elif op in (b"Do", b"BI", b"INLINE IMAGE"):
             text_shows.append((None, None))
@@ -300,18 +334,27 @@ def _paints(page, ops, fonts, known_math, rules):
         )
         if not _script_position(base, paint, nested=nested, large=large):
             paints[i] = None
-    return paints, faces
+    return paints, faces, [
+        paint for face, paint in visual_shows if offsets[face] == len(traces[face])
+    ]
 
 
-def _rules(page, ops):
+def _rules(page, ops, *, filled_paths=None):
     # Use MuPDF's effective stroke width/color, and only remove the matched path
     # operators. Longer table borders and multipart paths stay in the source.
     drawings = {}
-    for draw in page.get_drawings():
+    polygons = {}
+    line_strokes = {}
+    draws=page.get_drawings(extended=filled_paths is not None)
+    for draw,skeleton,extent,clip in painted_paths(draws):
+        if (filled_paths is not None and draw["type"] == "f"
+                and draw["fill"] == (0.0, 0.0, 0.0) and draw["fill_opacity"] == 1
+                and draw["items"] and all(item[0] == "l" for item in draw["items"])):
+            polygons[tuple(round(v, 3) for v in draw["rect"])] = draw
         if len(draw["items"]) != 1 or draw["dashes"] not in (None, "[] 0"):
             continue
         r = draw["rect"]
-        if draw["type"] == "s" and draw["items"][0][0] == "l" and r.height < 0.005:
+        if draw["type"] == "s" and draw["items"][0][0] == "l":
             if (
                 not 0 < draw["width"] < 1.6
                 or any(draw["lineCap"])
@@ -319,7 +362,14 @@ def _rules(page, ops):
                 or draw["color"] != (0.0, 0.0, 0.0)
             ):
                 continue
-            ink = r + (0, -draw["width"] / 2, 0, draw["width"] / 2)
+            if r.height >= 0.005:
+                if filled_paths is not None:
+                    _,a,b=draw["items"][0]
+                    key=tuple(sorted(tuple(round(v,3) for v in pt) for pt in (a,b)))
+                    normal=pdf.Point(a.y-b.y,b.x-a.x)*(draw["width"]/(2*abs(b-a)))
+                    line_strokes[key]=(extent,(a+normal,b+normal,b-normal,a-normal),clip)
+                continue
+            ink = extent
         elif (
             draw["type"] == "f"
             and draw["items"][0][0] == "re"
@@ -331,7 +381,7 @@ def _rules(page, ops):
         else:
             continue
         if r.width >= 1:
-            drawings[tuple(round(v, 2) for v in r)] = ink
+            drawings[tuple(round(v, 2) for v in r)] = ink,clip
     rules = []
     ctm, stack, path = pdf.Matrix(1, 1), [], []
     for i, (args, op) in enumerate(ops):
@@ -347,17 +397,35 @@ def _rules(page, ops):
             commands = [item[1] for item in path]
             if op in (b"S", b"s") and commands in ([b"m", b"l"], [b"m", b"l", b"h"]):
                 a, b = [pdf.Point(*item[2]) * item[3] for item in path[:2]]
+                key=tuple(sorted(tuple(round(v,3) for v in (pt*page.transformation_matrix)) for pt in (a,b)))
+                if key in line_strokes:
+                    ink,outline,clip=line_strokes[key]
+                    filled_paths.append(Rule((*[item[0] for item in path],i),ink,ctm,outline,clip))
+                    path.clear()
+                    continue
                 rect = pdf.Rect(a, b).normalize()
             elif op in (b"f", b"f*", b"F") and commands == [b"re"]:
                 x, y, width, height = map(float, path[0][2])
                 rect = pdf.Rect(x, y, x + width, y + height).normalize() * path[0][3]
+            elif (polygons and op in (b"f", b"f*", b"F") and commands[:1] == [b"m"]
+                  and all(cmd == b"l" for cmd in commands[1:] if cmd != b"h")
+                  and b"h" not in commands[:-1]):
+                points = tuple(pdf.Point(*item[2]) * item[3] * page.transformation_matrix
+                               for item in path if item[1] != b"h")
+                rect = pdf.Rect(min(p.x for p in points), min(p.y for p in points),
+                                max(p.x for p in points), max(p.y for p in points))
+                if tuple(round(v, 3) for v in rect) in polygons:
+                    filled_paths.append(Rule((*[item[0] for item in path], i), rect, ctm, points))
+                path.clear()
+                continue
             else:
                 path.clear()
                 continue
             rect = rect * page.transformation_matrix
-            ink = drawings.get(tuple(round(v, 2) for v in rect))
-            if ink is not None:
-                rules.append(Rule((*[item[0] for item in path], i), ink, ctm))
+            matched = drawings.get(tuple(round(v, 2) for v in rect))
+            if matched is not None:
+                ink,clip=matched
+                rules.append(Rule((*[item[0] for item in path], i), ink, ctm,clip=clip))
             path.clear()
     return rules
 
@@ -443,16 +511,16 @@ def _has_numerator_and_denominator(rule, group, em):
     )
 
 
-def _compound_font(writer, fonts, paints, rules, box, baseline, em, originals):
+def _compound_font(writer, fonts, paints, rules, box, baseline, em, originals, text=None):
     # All original font outlines, glyph positions and the actual thickness of
     # every rule share a single coordinate system inside the Type 3 glyph.
     scale = 1000 / em
     width = box.width * scale
     bounds = (
         -em * scale * 0.12,
-        (baseline - box.y1) * scale - 220,
-        width + 160,
-        (baseline - box.y0) * scale + 220,
+        (baseline - box.y1) * scale - COMPOUND_VERTICAL_PAD,
+        width + COMPOUND_RIGHT_PAD,
+        (baseline - box.y0) * scale + COMPOUND_VERTICAL_PAD,
     )
     coords = " ".join(f"{f:.6f}" for f in bounds)
     # Even-odd fill of two identical rectangles paints no ink. It makes the
@@ -460,22 +528,44 @@ def _compound_font(writer, fonts, paints, rules, box, baseline, em, originals):
     # left of the first radical or rule, when reflowing surrounding prose.
     extent = f"0 0 {width:.6f} 1 re"
     metrics = f"{width:.6f} 0 {coords} d1"
-    parts = [f"q {scale:.9f} 0 0 {scale:.9f} 0 0 cm", "BT"]
+    # 外层用 Ts 让整式落在正文基线上。CharProc 内再画子字形时不能继承同一次抬升。
+    parts = [f"q {scale:.9f} 0 0 {scale:.9f} 0 0 cm", "BT", "0 Ts", "100 Tz", "0 Tc", "0 Tw"]
     used = DictionaryObject()
-    for paint in paints:
-        used[paint.font] = fonts.raw_get(paint.font)
-        parts.append(f"{paint.font} {paint.size:.7f} Tf")
-        for b, glyph in zip(paint.data, paint.glyphs, strict=True):
-            x, y = glyph[2]
-            parts.append(
-                f"{paint.xscale:.7f} 0 0 {paint.yscale:.7f} {x - box.x0:.7f} {baseline - y:.7f} Tm <{b:02x}> Tj"
-            )
+    letters = [
+        (glyph, byte, paint)
+        for paint in paints
+        for byte, glyph in zip(paint.data, paint.glyphs, strict=True)
+        if not text or not chr(glyph[0]).isspace()
+    ]
+    if text:
+        # The Unicode mapping and the PDF glyph positions must use the same
+        # visual order. The round-trip check still guards the rendered ink.
+        letters.sort(key=lambda item: item[0][2])
+    previous = None
+    for glyph, byte, paint in letters:
+        if paint is not previous:
+            used[paint.font] = fonts.raw_get(paint.font)
+            parts.append(f"{paint.font} {paint.size:.7f} Tf")
+            previous = paint
+        x, y = glyph[2]
+        parts.append(
+            f"{paint.xscale:.7f} 0 0 {paint.yscale:.7f} {x - box.x0:.7f} {baseline - y:.7f} Tm <{byte:02x}> Tj"
+        )
     parts.append("ET")
     for rule in rules:
         r = rule.box
-        parts.append(
-            f"{r.x0 - box.x0:.7f} {baseline - r.y1:.7f} {r.width:.7f} {r.height:.7f} re f"
-        )
+        clipped=rule.clip is not None and not rule.clip.contains(r)
+        if clipped:
+            c=rule.clip
+            parts.append(f"q {c.x0-box.x0:.7f} {baseline-c.y1:.7f} {c.width:.7f} {c.height:.7f} re W n")
+        if rule.polygon:
+            for j, p in enumerate(rule.polygon):
+                parts.append(f"{p.x - box.x0:.7f} {baseline - p.y:.7f} {'l' if j else 'm'}")
+            parts.append("h f")
+        else:
+            parts.append(f"{r.x0 - box.x0:.7f} {baseline - r.y1:.7f} {r.width:.7f} {r.height:.7f} re f")
+        if clipped:
+            parts.append("Q")
     parts.append("Q")
     # The empty measurement path is only for the parser. Some viewers
     # antialias its edges as a hairline even with even-odd cancellation.
@@ -493,7 +583,7 @@ def _compound_font(writer, fonts, paints, rules, box, baseline, em, originals):
         "Q",
     ]
     glyph = _stream(writer, "\n".join(proxy).encode("ascii"))
-    logical = "".join(p.text for p in paints) or "_"
+    logical = text or "".join(p.text for p in paints) or "_"
     fingerprint = hashlib.sha256(logical.encode()).hexdigest()[:20]
     original = _cmap({b"\x01": logical}, "CompoundUnicode" + fingerprint)
     marked = _cmap({b"\x01": "\ue000"}, "PDF2zhInlineCompound" + fingerprint)
@@ -535,7 +625,124 @@ def _compound_font(writer, fonts, paints, rules, box, baseline, em, originals):
     return alias, width
 
 
-def _rewrite(writer, page, visual, originals):
+def _protect_group(writer, fonts, group, strokes, box, baseline, em, originals, edits, text=None):
+    alias, width = _compound_font(
+        writer, fonts, group, strokes, box, baseline, em, originals, text
+    )
+    for paint in group:
+        edits[paint.index] = (1, [([_numbers([-paint.advance])], b"TJ")])
+    for stroke in strokes:
+        for index in stroke.operations:
+            edits[index] = (1, [])
+    first = group[0]
+    x, y = first.glyphs[0][2]
+    fs = em / first.yscale
+    lead = (x - box.x0) * 1000 / em
+    tail = width - lead
+    slot = [
+        ([alias, FloatObject(fs)], b"Tf"),
+        ([FloatObject(100 * first.yscale / first.xscale)], b"Tz"),
+        ([FloatObject((y - baseline) / first.yscale)], b"Ts"),
+        ([ArrayObject([FloatObject(lead), ByteStringObject(b"\x01"), FloatObject(tail)])], b"TJ"),
+        ([NumberObject(0)], b"Ts"),
+        ([NumberObject(100)], b"Tz"),
+        ([first.font, FloatObject(first.size)], b"Tf"),
+    ]
+    tc, tw = first.spacing
+    if tc or tw:
+        slot[:0] = [([NumberObject(0)], b"Tc"), ([NumberObject(0)], b"Tw")]
+        slot.extend([([FloatObject(tc)], b"Tc"), ([FloatObject(tw)], b"Tw")])
+    edits[first.index][1][:0] = slot
+    return alias
+
+
+def _visual_groups(formulas, paints, rules, edits):
+    # Every visible glyph must belong to a complete editable text operator.
+    # Losing just a comma, script or neighbouring word disqualifies the rewrite.
+    glyphs = defaultdict(list)
+    by_index = {}
+    for paint in paints:
+        by_index[paint.index] = paint
+        for code, _, (x, y), _ in paint.glyphs:
+            if not chr(code).isspace():
+                glyphs[code, x, y].append(paint.index)
+    spaces = [p for p in paints if p.text.isspace()]
+    for formula in formulas:
+        if formula.boundary_warning:
+            continue
+        expected = {g.key for g in formula.glyphs}
+        operators = [glyphs.get(key, ()) for key in expected]
+        if any(len(found) != 1 for found in operators):
+            continue
+        indexes = sorted({found[0] for found in operators})
+        if any(i in edits for i in indexes):
+            continue
+        strokes = []
+        if hasattr(formula, "paths"):
+            # The rendered source is the inventory. Never silently omit a path
+            # that the writer cannot represent, even when all its letters match.
+            for path in formula.paths:
+                matches = [r for r in rules if max(abs(a-b) for a,b in zip(r.box, path)) < 0.05
+                           and r.index not in edits]
+                if len(matches) != 1:
+                    break
+                strokes.append(matches[0])
+            if len(strokes) != len(formula.paths):
+                continue
+        elif any(rule.box.intersects(formula.box) for rule in rules):
+            continue
+        group = [by_index[i] for i in indexes]
+        if len({p.color for p in group}) != 1:
+            continue
+        used = {
+            (code, x, y)
+            for paint in group
+            for code, _, (x, y), _ in paint.glyphs
+            if not chr(code).isspace()
+        }
+        if used == expected:
+            if isinstance(formula, (PlacedFormula, FlowFormula)):
+                # Spacing shows within the source equation must move too. A
+                # second row of leftover spaces can join unrelated formula slots.
+                group.extend(p for p in spaces if p.index not in edits and all(
+                    formula.box.contains((pdf.Point(b[:2]) + pdf.Point(b[2:])) / 2)
+                    for _, _, _, b in p.glyphs))
+            yield formula, group, strokes
+
+
+def _split_text_shows(ops, paints, formulas):
+    """Keep TJ kerning and advancing prose on both sides of a formula boundary."""
+    owners = {g.key: i for i, f in enumerate(formulas) for g in f.glyphs}
+    pieces = {}
+    for paint in paints:
+        labels = [owners.get((code, *pos)) for code, _, pos, _ in paint.glyphs]
+        if len(set(labels)) <= 1:
+            continue
+        args, op = ops[paint.index]
+        chunks, run = [], ArrayObject()
+        offset = 0
+        for part in args[0] if op == b"TJ" else args:
+            if not isinstance(part, bytes):
+                run.append(part)
+                continue
+            for byte in part:
+                if offset and labels[offset] != labels[offset-1] and run:
+                    chunks.append(([run], b"TJ"))
+                    run = ArrayObject()
+                if run and isinstance(run[-1], bytes):
+                    run[-1] = ByteStringObject(run[-1] + bytes([byte]))
+                else:
+                    run.append(ByteStringObject(bytes([byte])))
+                offset += 1
+        if run:
+            chunks.append(([run], b"TJ"))
+        pieces[paint.index] = chunks
+    for i in sorted(pieces, reverse=True):
+        ops[i:i+1] = pieces[i]
+    return bool(pieces)
+
+
+def _rewrite(writer, page, visual, originals, *, structured=True, exclude=(), regions=None):
     if "/Resources" not in page or "/Contents" not in page or visual.rotation:
         return False
     resources = DictionaryObject(page["/Resources"])
@@ -544,15 +751,41 @@ def _rewrite(writer, page, visual, originals):
     fonts = DictionaryObject(resources["/Font"])
     content = ContentStream(page["/Contents"], writer, forced_encoding="bytes")
     ops = content.operations
-    rules = _rules(visual, ops)
+    placed = find_placed_formulas(visual) if structured else []
+    flow = find_flow_formulas(visual, placed) if structured else []
+    polygons = []
+    rules = _rules(visual, ops, filled_paths=polygons if placed else None)
     known_math = any(is_math_face(face[3]) for face in visual.get_fonts())
-    if not (known_math or rules):
+    formulas = find_visual_formulas(visual)
+    if not (known_math or rules or formulas or placed or flow):
         return False
-    paints, faces = _paints(visual, ops, fonts, known_math, rules)
+    collect = bool(formulas or placed or flow)
+    paints, faces, visual_paints = _paints(visual, ops, fonts, known_math, rules, collect, flow=bool(flow))
+    if flow and _split_text_shows(ops, visual_paints, flow):
+        polygons.clear()
+        rules = _rules(visual, ops, filled_paths=polygons if placed else None)
+        paints, faces, visual_paints = _paints(visual, ops, fonts, known_math, rules, collect, flow=True)
     edits = {}
+    # The publisher's complete placed expression takes precedence over a
+    # recognisable subset (for example only the numerator or first function).
+    distinct_line_metrics = False
+    for formula, group, strokes in _visual_groups(placed + flow, visual_paints, rules + polygons, edits):
+        bounds=tuple(formula.box)
+        if bounds in exclude:
+            continue
+        if regions is not None:
+            regions.add(bounds)
+        y, size = (formula.line_y, formula.line_size) if isinstance(formula, FlowNote) else (
+            formula.anchor.origin[1], formula.anchor.size)
+        _protect_group(writer, fonts, group, strokes, formula.box, y, size,
+                       originals, edits, formula.text)
+        if isinstance(formula, FlowFormula) and formula.starts_row:
+            distinct_line_metrics = True
     # 用有真实宽度的字形替代画在绝对坐标上的填空线。译文换行时整条线随段落移动。
     for i, (baseline, em) in inline_blanks(visual, [r.box for r in rules]).items():
         rule = rules[i]
+        if rule.index in edits:
+            continue
         alias, _ = _compound_font(
             writer, fonts, [], [rule], rule.box, baseline, em, originals
         )
@@ -577,7 +810,7 @@ def _rewrite(writer, page, visual, originals):
                 ([], b"Q"),
             ],
         )
-    for group, box in _groups(paints):
+    for group, box in _groups([p if p is None or p.index not in edits else None for p in paints]):
         first = group[0]
         em = max(p.size * p.yscale for p in group)
         strokes = [
@@ -621,38 +854,22 @@ def _rewrite(writer, page, visual, originals):
             if baselines
             else (box.y0 + box.y1) / 2 + em * 0.25
         )
-        alias, width = _compound_font(
-            writer, fonts, group, strokes, box, baseline, em, originals
+        _protect_group(writer, fonts, group, strokes, box, baseline, em, originals, edits)
+    for formula, group, _ in _visual_groups(formulas, visual_paints, rules, edits):
+        _protect_group(
+            writer, fonts, group, [], formula.box, formula.anchor.origin[1],
+            formula.anchor.size, originals, edits, formula.text
         )
-        for p in group:
-            edits[p.index] = (1, [([_numbers([-p.advance])], b"TJ")])
-        for r in strokes:
-            for index in r.operations:
-                edits[index] = (1, [])
-        x, y = first.glyphs[0][2]
-        fs = em / first.yscale
-        lead = (x - box.x0) * 1000 / em
-        tail = width - lead
-        edits[first.index][1][:0] = [
-            ([alias, FloatObject(fs)], b"Tf"),
-            ([FloatObject(100 * first.yscale / first.xscale)], b"Tz"),
-            ([FloatObject((y - baseline) / first.yscale)], b"Ts"),
-            (
-                [
-                    ArrayObject(
-                        [
-                            FloatObject(lead),
-                            ByteStringObject(b"\x01"),
-                            FloatObject(tail),
-                        ]
-                    )
-                ],
-                b"TJ",
-            ),
-            ([NumberObject(0)], b"Ts"),
-            ([NumberObject(100)], b"Tz"),
-            ([first.font, FloatObject(first.size)], b"Tf"),
-        ]
+    if distinct_line_metrics:
+        # BabelDOC 0.7.1 对从前页复用的字体会把下降部记为零。空格等小字形
+        # 因而跨过行间隙，段内的两个物理行被归为同一行。字典按页独立，
+        # 轮廓、宽度、编码仍共用原资源，原段落与送译上下文完整保留。
+        for name in dict.fromkeys(a[0] for a, op in ops if op == b"Tf"):
+            if name not in fonts or fonts[name].get("/Subtype") == "/Type3":
+                continue
+            font = DictionaryObject(fonts[name])
+            font[_N("/PDF2zhPageFont")] = NumberObject(page.indirect_reference.idnum)
+            fonts[name] = writer._add_object(font)
     if edits:
         page[_N("/Contents")] = _stream(writer, apply_paint_edits(content, edits))
         resources[_N("/Font")] = fonts
@@ -735,38 +952,93 @@ def restore_dual_source(source, outputs, config):
             doc.saveIncr()
 
 
-def _same_ink(source, restored):
+def _same_ink(source, restored, regions=(), hits=None):
     # Compare the actual paint that each reader will display after extraction.
     # Subpixel font hinting may change, while displaced glyphs or rules may not.
     def gray(page):
-        return page.get_pixmap(
-            matrix=pdf.Matrix(2, 2), colorspace=pdf.csGRAY, annots=False
-        ).pil_image()
+        return page.get_pixmap(matrix=pdf.Matrix(2, 2), colorspace=pdf.csGRAY, annots=False).pil_image()
 
     left, right = gray(source), gray(restored)
     if left.size != right.size:
         return False
+    same = True
     for a, b in ((left, right), (right, left)):
-        displaced = (np.asarray(a) < 110) & (
-            np.asarray(b.filter(ImageFilter.MinFilter(3))) > 200
-        )
+        displaced = (np.asarray(a) < 110) & (np.asarray(b.filter(ImageFilter.MinFilter(3))) > 200)
         if displaced.sum() > 2:
-            return False
-    return True
+            if hits is None:
+                return False
+            same = False
+            for bounds in regions:
+                box = (pdf.Rect(bounds) + (-1, -1, 1, 1)) & source.rect
+                x, y, x1, y1 = (box * pdf.Matrix(2, 2)).irect
+                if displaced[y:y1, x:x1].any():
+                    hits.add(bounds)
+    return same
 
 
-def _write(source, path, doc, indexes):
+def _write(source, path, doc, indexes, legacy=(), exclude=None, regions=None):
     originals, changed = {}, []
     with (
         PdfReader(source) as reader,
         closing(PdfWriter(reader, incremental=True)) as writer,
     ):
         for i in indexes:
-            if _rewrite(writer, writer.pages[i], doc[i], originals):
+            if _rewrite(
+                writer,
+                writer.pages[i],
+                doc[i],
+                originals,
+                structured=i not in legacy,
+                exclude=exclude.get(i, ()) if exclude else (),
+                regions=regions.setdefault(i, set()) if regions is not None else None,
+            ):
                 changed.append(i)
         if changed:
             writer.write(path)
     return originals, changed
+
+
+def _unchanged_pages(doc, path, indexes, regions=None, failed=None):
+    accepted, seen = set(), set()
+    with pdf.open(path) as check:
+        for i in indexes:
+            for ref, _, kind, name, *_ in check[i].get_fonts():
+                if kind == "Type3" and name == "CMMICompound" and ref not in seen:
+                    restore_compound(check, ref)
+                    seen.add(ref)
+            if _same_ink(
+                doc[i],
+                check[i],
+                regions.get(i, ()) if regions else (),
+                failed.setdefault(i, set()) if failed is not None else None,
+            ):
+                accepted.add(i)
+    return accepted
+
+
+def _local_exclusions(source, probe, doc, i, regions, hits):
+    """Retest just the failing page. A neighbouring good object may share the damaged pixels."""
+
+    def valid(omit):
+        _, changed = _write(source, probe, doc, [i], exclude={i: omit})
+        return not changed or i in _unchanged_pages(doc, probe, [i])
+
+    omit = set(hits)
+    if not valid(omit):
+        omit = set(regions)
+        if not valid(omit):
+            return None
+    if len(omit) > 1:
+        # 成批放回可疑组；只有整批无法通过时才拆开复测。
+        pending = [sorted(omit)]
+        while pending:
+            block = pending.pop()
+            if valid(omit - set(block)):
+                omit.difference_update(block)
+            elif len(block) > 1:
+                mid = len(block) // 2
+                pending.extend((block[:mid], block[mid:]))
+    return omit
 
 
 @contextmanager
@@ -774,35 +1046,51 @@ def prepare_compound_math(source, skip_last=0):
     with TemporaryDirectory(prefix="pdf2zh-compound-") as temp:
         path = Path(temp) / Path(source).name
         with pdf.open(source) as doc:
+            regions, failed = {}, {}
             try:
                 maps, changed = _write(
-                    source, path, doc, range(max(0, len(doc) - skip_last))
+                    source, path, doc, range(max(0, len(doc) - skip_last)), regions=regions
                 )
             except PdfReadError as exc:
                 # 原流程可以用 MuPDF 打开部分无法用 pypdf 拆解的内容流。
                 print(f"复合公式预处理沿用原稿：{exc}")
                 maps, changed = {}, []
             if changed:
-                accepted = []
-                # Restore only in this in-memory copy, then keep each page whose
-                # original glyphs, lines and surrounding text survive the round trip.
-                with pdf.open(path) as check:
-                    seen = set()
-                    for i in changed:
-                        for ref, _, kind, name, *_ in check[i].get_fonts():
-                            if (
-                                kind == "Type3"
-                                and name == "CMMICompound"
-                                and ref not in seen
-                            ):
-                                restore_compound(check, ref)
-                                seen.add(ref)
-                        if _same_ink(doc[i], check[i]):
-                            accepted.append(i)
-                if len(accepted) != len(changed):
-                    print(
-                        "复合公式预处理沿用原稿的页码：",
-                        [i + 1 for i in changed if i not in accepted],
-                    )
-                    maps, _ = _write(source, path, doc, accepted)
+                rejected = set(changed) - _unchanged_pages(doc, path, changed, regions, failed)
+                if rejected:
+                    exclude, legacy = {}, set()
+                    with TemporaryDirectory(dir=temp) as trial:
+                        for i in sorted(rejected):
+                            hits = failed.get(i) or regions[i]
+                            omit = (
+                                _local_exclusions(
+                                    source, Path(trial) / "page.pdf", doc, i, regions[i], hits
+                                )
+                                if hits
+                                else None
+                            )
+                            if omit is None or omit == regions[i]:
+                                legacy.add(i)
+                            else:
+                                exclude[i] = omit
+                    maps, fallback = _write(source, path, doc, changed, legacy=legacy, exclude=exclude)
+                    retry = rejected.intersection(fallback)
+                    lost = retry - _unchanged_pages(doc, path, sorted(retry)) if retry else set()
+                    if lost - legacy:
+                        legacy.update(lost)
+                        maps, fallback = _write(
+                            source, path, doc, changed, legacy=legacy, exclude=exclude
+                        )
+                        retry = lost.intersection(fallback)
+                        lost = retry - _unchanged_pages(doc, path, sorted(retry)) if retry else set()
+                    if lost:
+                        print("复合公式预处理沿用原稿的页码：", sorted(i + 1 for i in lost))
+                        maps, _ = _write(
+                            source,
+                            path,
+                            doc,
+                            [i for i in fallback if i not in lost],
+                            legacy=legacy,
+                            exclude=exclude,
+                        )
         yield (str(path), maps) if maps else (source, {})

@@ -7,6 +7,7 @@ import numpy as np
 import pymupdf as pdf
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+from utils.compound_math import _same_ink
 from utils.vector_figures import (
     find_figures,
     prepare_vector_figures,
@@ -32,6 +33,33 @@ def paper(path, caption):
 
 
 class VectorFiguresTests(unittest.TestCase):
+    def test_repeated_reverse_print_is_preserved_with_the_adjacent_panel(self):
+        with TemporaryDirectory() as folder:
+            source = Path(folder, "repeated-badge.pdf")
+            result = Path(folder, "result.pdf")
+            with pdf.open() as doc:
+                for i, title in enumerate(("METHODS", "METHODS", "INTRO")):
+                    page = doc.new_page(width=260, height=300)
+                    x = 25 + 48 * i
+                    page.draw_rect(pdf.Rect(x, 5, x + 52, 20), fill=(0.1, 0.3, 0.6))
+                    page.draw_rect(pdf.Rect(x + 52, 5, x + 92, 20), fill=(1, 1, 1))
+                    page.insert_text((x + 3, 15), title, fontsize=8, color=(1, 1, 1))
+                    page.insert_text((x + 55, 15), "NOTE", fontsize=8)
+                    page.insert_text((20, 58), "Keep this body text translatable.", fontsize=10)
+                doc.save(source)
+            with prepare_vector_figures(str(source)) as (prepared, marks):
+                self.assertEqual([f.page for f in marks], [0, 1])
+                shutil.copyfile(prepared, result)
+                with pdf.open(prepared) as d:
+                    self.assertNotIn("NOTE", d[0].get_text())
+                    self.assertIn("Keep this body text", d[0].get_text())
+                    self.assertIn("INTRO", d[2].get_text())
+                restore_vector_figures(source, [result], marks)
+            with pdf.open(source) as original, pdf.open(result) as restored:
+                for i in range(2):
+                    self.assertIn("METHODS", restored[i].get_text())
+                    self.assertTrue(_same_ink(original[i], restored[i]))
+
     def test_stacked_display_derivation_keeps_vector_ink_and_surrounding_prose(self):
         with TemporaryDirectory() as tmp:
             source = Path(tmp, "derivation.pdf")
