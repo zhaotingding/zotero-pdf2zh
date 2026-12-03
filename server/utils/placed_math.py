@@ -38,6 +38,49 @@ def _rectangles(page, drawings):
     return clips.values()
 
 
+def painted_paths(drawings):
+    """Yield the path skeleton, its stroked extent, and the active rectangular clip."""
+    clips = []
+    for draw in drawings:
+        level = draw.get("level", 0)
+        while clips and clips[-1][0] >= level:
+            clips.pop()
+        if draw["type"] == "clip":
+            items = draw["items"]
+            rect = draw["scissor"] if len(items) == 1 and items[0][0] == "re" else None
+            clips.append((level, rect))
+            continue
+        if draw["type"] not in ("s", "f", "fs"):
+            continue
+        skeleton = draw["rect"]
+        ink = pdf.Rect(skeleton)
+        if draw["type"] in ("s", "fs") and draw.get("width"):
+            r = draw["width"] / 2
+            dx = r if skeleton.height else 0
+            dy = r if skeleton.width else 0
+            ink = ink + (-dx, -dy, dx, dy)
+        yield draw, skeleton, ink, clips[-1][1] if clips else None
+
+
+def _body_anchor(glyphs):
+    """Find the writing baseline of the enclosing expression, including a tall fraction."""
+    ordinary = [g for g in glyphs if g.char not in "∑∏∫∬∮√"] or glyphs
+    operands = [g for g in ordinary if g.char.isalnum() or g.char in MATH_RELATIONS]
+    if operands:
+        largest = max(g.size for g in operands)
+        body = [g for g in operands if g.size >= 0.90 * largest]
+        # 一个有自身操作数或关系符的正文字号优先。分子、分母、脚标的字数
+        # 相加可能更多，但不能据此把整式送到分子或分母的基线上。
+        if len(body) >= 2 or any(g.char in MATH_RELATIONS for g in body):
+            ordinary = body
+    sizes = Counter(round(g.size, 1) for g in ordinary)
+    size = max(sizes, key=lambda s: (sizes[s], s))
+    full = [g for g in ordinary if abs(g.size - size) <= max(0.12, 0.05 * size)]
+    relations = [g for g in full if g.char in MATH_RELATIONS]
+    baseline = Counter(round(g.origin[1], 1) for g in (relations or full)).most_common(1)[0][0]
+    return min(full, key=lambda g: (abs(g.origin[1] - baseline), g.origin[0]))
+
+
 def find_placed_formulas(page):
     """Find clips whose visible letters and operators were painted in separate passes.
 
@@ -60,26 +103,14 @@ def find_placed_formulas(page):
                 order += 1
                 center = (pdf.Point(bounds[:2]) + pdf.Point(bounds[2:])) / 2
                 rows[int(center.y // 12)].append((glyph, center, i))
-    paths = []
-    for d in drawings:
-        if d["type"] not in ("s", "f", "fs"):
-            continue
-        r = d["rect"]
-        if d["type"] in ("s", "fs") and d.get("width"):
-            radius = d["width"] / 2
-            r = (
-                r + (-radius, -radius, radius, radius)
-                if r.width and r.height
-                else (r + (0, -radius, 0, radius) if r.width else r + (-radius, 0, radius, 0))
-            )
-        paths.append(r)
+    paths = list(painted_paths(drawings))
     images = [pdf.Rect(i["bbox"]) for i in page.get_image_info()]
     prose_words = [
         pdf.Rect(word[:4])
         for word in page.get_text("words")
         if re.fullmatch(r"[A-Za-z]{3,}[.,;:]?", word[4])
     ]
-    found, claimed = [], set()
+    found = []
     for clip in sorted(clips, key=lambda b: b.get_area()):
         if any(clip.intersects(im) for im in images):
             continue
@@ -122,28 +153,56 @@ def find_placed_formulas(page):
         ):
             continue
         keys = {g.key for g in glyphs}
-        if not claimed.isdisjoint(keys) or len(keys) != len(glyphs):
+        if len(keys) != len(glyphs):
             continue
-        # Choose a common full-size text baseline, not the first painted script.
-        full = [g for g in glyphs if g.size >= 0.90 * em]
-        baseline = Counter(round(g.origin[1], 1) for g in full).most_common(1)[0][0]
-        anchor = min(full, key=lambda g: (abs(g.origin[1] - baseline), g.origin[0]))
+        anchor = _body_anchor(glyphs)
         box = pdf.Rect()
         for g in glyphs:
             box |= pdf.Rect(g.bounds)
-        strokes = tuple(b for b in paths if clip.contains(b))
+        # 斜钩的中心线可以恰在裁剪边界，不能因半个线宽越界就漏掉整笔。
+        member = [
+            (ink, c)
+            for _, skeleton, ink, c in paths
+            if (clip + (-0.03, -0.03, 0.03, 0.03)).contains(skeleton)
+        ]
+        strokes = tuple(ink for ink, _ in member)
         if any(b.get_area() > 0.60 * clip.get_area() for b in strokes):
             continue  # Boxed figure panel or a background, not an inline equation.
-        for b in strokes:
-            box |= b
+        for ink, active in member:
+            box |= ink & active if active is not None else ink
+        # 外框已独立通过数学表达式和散文排除检查，完整分式可吸收分母子框。
+        nested = [(f, k) for f, k in found if k & keys]
+        if any(not clip.contains(f.clip) or not k <= keys for f, k in nested):
+            continue
+        if nested:
+            intervals = sorted(
+                [(g.origin[0], g.right) for g in glyphs] + [(r.x0, r.x1) for r in strokes]
+            )
+            right = intervals[0][1]
+            connected = True
+            for x, x1 in intervals[1:]:
+                if x - right > 2 * anchor.size:
+                    connected = False
+                    break
+                right = max(right, x1)
+            if not connected:
+                continue
+        if len(nested) > 1:
+            extra = keys - set.union(*(k for _, k in nested))
+            if not any(unicodedata.category(chr(code)) == "Sm" for code, _, _ in extra):
+                continue
+        if nested:
+            found = [(f, k) for f, k in found if not (k & keys)]
         glyphs.sort(key=lambda g: (g.origin[0], g.origin[1]))
         found.append(
-            PlacedFormula(
-                glyphs, anchor, box, "".join(g.char for g in glyphs), paths=strokes, clip=clip
+            (
+                PlacedFormula(
+                    glyphs, anchor, box, "".join(g.char for g in glyphs), paths=strokes, clip=clip
+                ),
+                keys,
             )
         )
-        claimed.update(keys)
-    return found
+    return [f for f, _ in found]
 
 
 @dataclass

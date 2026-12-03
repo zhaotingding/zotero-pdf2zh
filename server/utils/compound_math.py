@@ -31,6 +31,7 @@ from utils.placed_math import (
     PlacedFormula,
     find_flow_formulas,
     find_placed_formulas,
+    painted_paths,
 )
 from utils.visual_math import find_visual_formulas
 
@@ -122,6 +123,7 @@ class Rule:
     box: pdf.Rect
     ctm: pdf.Matrix
     polygon: tuple = ()
+    clip: pdf.Rect | None = None
 
     @property
     def index(self):
@@ -342,7 +344,9 @@ def _rules(page, ops, *, filled_paths=None):
     # operators. Longer table borders and multipart paths stay in the source.
     drawings = {}
     polygons = {}
-    for draw in page.get_drawings():
+    line_strokes = {}
+    draws=page.get_drawings(extended=filled_paths is not None)
+    for draw,skeleton,extent,clip in painted_paths(draws):
         if (filled_paths is not None and draw["type"] == "f"
                 and draw["fill"] == (0.0, 0.0, 0.0) and draw["fill_opacity"] == 1
                 and draw["items"] and all(item[0] == "l" for item in draw["items"])):
@@ -350,7 +354,7 @@ def _rules(page, ops, *, filled_paths=None):
         if len(draw["items"]) != 1 or draw["dashes"] not in (None, "[] 0"):
             continue
         r = draw["rect"]
-        if draw["type"] == "s" and draw["items"][0][0] == "l" and r.height < 0.005:
+        if draw["type"] == "s" and draw["items"][0][0] == "l":
             if (
                 not 0 < draw["width"] < 1.6
                 or any(draw["lineCap"])
@@ -358,7 +362,14 @@ def _rules(page, ops, *, filled_paths=None):
                 or draw["color"] != (0.0, 0.0, 0.0)
             ):
                 continue
-            ink = r + (0, -draw["width"] / 2, 0, draw["width"] / 2)
+            if r.height >= 0.005:
+                if filled_paths is not None:
+                    _,a,b=draw["items"][0]
+                    key=tuple(sorted(tuple(round(v,3) for v in pt) for pt in (a,b)))
+                    normal=pdf.Point(a.y-b.y,b.x-a.x)*(draw["width"]/(2*abs(b-a)))
+                    line_strokes[key]=(extent,(a+normal,b+normal,b-normal,a-normal),clip)
+                continue
+            ink = extent
         elif (
             draw["type"] == "f"
             and draw["items"][0][0] == "re"
@@ -370,7 +381,7 @@ def _rules(page, ops, *, filled_paths=None):
         else:
             continue
         if r.width >= 1:
-            drawings[tuple(round(v, 2) for v in r)] = ink
+            drawings[tuple(round(v, 2) for v in r)] = ink,clip
     rules = []
     ctm, stack, path = pdf.Matrix(1, 1), [], []
     for i, (args, op) in enumerate(ops):
@@ -386,6 +397,12 @@ def _rules(page, ops, *, filled_paths=None):
             commands = [item[1] for item in path]
             if op in (b"S", b"s") and commands in ([b"m", b"l"], [b"m", b"l", b"h"]):
                 a, b = [pdf.Point(*item[2]) * item[3] for item in path[:2]]
+                key=tuple(sorted(tuple(round(v,3) for v in (pt*page.transformation_matrix)) for pt in (a,b)))
+                if key in line_strokes:
+                    ink,outline,clip=line_strokes[key]
+                    filled_paths.append(Rule((*[item[0] for item in path],i),ink,ctm,outline,clip))
+                    path.clear()
+                    continue
                 rect = pdf.Rect(a, b).normalize()
             elif op in (b"f", b"f*", b"F") and commands == [b"re"]:
                 x, y, width, height = map(float, path[0][2])
@@ -405,9 +422,10 @@ def _rules(page, ops, *, filled_paths=None):
                 path.clear()
                 continue
             rect = rect * page.transformation_matrix
-            ink = drawings.get(tuple(round(v, 2) for v in rect))
-            if ink is not None:
-                rules.append(Rule((*[item[0] for item in path], i), ink, ctm))
+            matched = drawings.get(tuple(round(v, 2) for v in rect))
+            if matched is not None:
+                ink,clip=matched
+                rules.append(Rule((*[item[0] for item in path], i), ink, ctm,clip=clip))
             path.clear()
     return rules
 
@@ -510,7 +528,8 @@ def _compound_font(writer, fonts, paints, rules, box, baseline, em, originals, t
     # left of the first radical or rule, when reflowing surrounding prose.
     extent = f"0 0 {width:.6f} 1 re"
     metrics = f"{width:.6f} 0 {coords} d1"
-    parts = [f"q {scale:.9f} 0 0 {scale:.9f} 0 0 cm", "BT"]
+    # 外层用 Ts 让整式落在正文基线上。CharProc 内再画子字形时不能继承同一次抬升。
+    parts = [f"q {scale:.9f} 0 0 {scale:.9f} 0 0 cm", "BT", "0 Ts", "100 Tz", "0 Tc", "0 Tw"]
     used = DictionaryObject()
     letters = [
         (glyph, byte, paint)
@@ -535,14 +554,18 @@ def _compound_font(writer, fonts, paints, rules, box, baseline, em, originals, t
     parts.append("ET")
     for rule in rules:
         r = rule.box
+        clipped=rule.clip is not None and not rule.clip.contains(r)
+        if clipped:
+            c=rule.clip
+            parts.append(f"q {c.x0-box.x0:.7f} {baseline-c.y1:.7f} {c.width:.7f} {c.height:.7f} re W n")
         if rule.polygon:
             for j, p in enumerate(rule.polygon):
                 parts.append(f"{p.x - box.x0:.7f} {baseline - p.y:.7f} {'l' if j else 'm'}")
             parts.append("h f")
-            continue
-        parts.append(
-            f"{r.x0 - box.x0:.7f} {baseline - r.y1:.7f} {r.width:.7f} {r.height:.7f} re f"
-        )
+        else:
+            parts.append(f"{r.x0 - box.x0:.7f} {baseline - r.y1:.7f} {r.width:.7f} {r.height:.7f} re f")
+        if clipped:
+            parts.append("Q")
     parts.append("Q")
     # The empty measurement path is only for the parser. Some viewers
     # antialias its edges as a hairline even with even-odd cancellation.

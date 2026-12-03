@@ -49,6 +49,78 @@ q 68 54 59 24 re W n BT /B 8 Tf 1 0 0 1 88 66 Tm (J) Tj
 
 
 class PlacedMathTests(unittest.TestCase):
+    def test_enclosing_clip_supersedes_only_its_contained_derivative(self):
+        with pdf.open() as doc:
+            page = doc.new_page(width=210, height=120)
+            page.insert_font(fontname="B", fontbuffer=pdf.Font("tiro").buffer, set_simple=True)
+            with_clip(
+                doc,
+                page,
+                rb"""
+q 45 41 94 44 re W n 0 g
+BT /B 10 Tf 1 0 0 1 57 59 Tm (=) Tj 1 0 0 1 85 67 Tm (M) Tj ET
+79 63 28 0.5 re f
+q 75 44 42 18 re W n
+BT /B 6 Tf 1 0 0 1 97 49 Tm (k) Tj /B 9 Tf 1 0 0 1 82 53 Tm (N) Tj
+1 0 0 1 104 53 Tm (s) Tj ET Q Q""",
+            )
+            groups = find_placed_formulas(page)
+            self.assertEqual(len(groups), 1)
+            self.assertEqual(set(groups[0].text), set("=MNks"))
+            self.assertEqual(len(groups[0].paths), 1)
+
+    def test_stroked_radical_on_the_clip_edge_is_preserved(self):
+        with TemporaryDirectory() as tmp, pdf.open() as doc:
+            page = clipped_sample(doc)
+            with_clip(doc, page, b"q 68 54 59 24 re W n 0 G 0.6 w 68 58 m 72 65 l S Q")
+            (formula,) = find_placed_formulas(page)
+            self.assertEqual(len(formula.paths), 3)
+            path = Path(tmp, "radical.pdf")
+            doc.save(path)
+            with compound_math.prepare_compound_math(str(path)) as (marked, maps):
+                self.assertEqual(len(maps), 1)
+                restored = Path(tmp, "result.pdf")
+                shutil.copyfile(marked, restored)
+                finalize_inline_fonts([str(restored)], maps)
+                with pdf.open(restored) as result:
+                    self.assertTrue(compound_math._same_ink(page, result[0]))
+
+    def test_large_operator_does_not_set_the_text_baseline(self):
+        with pdf.open() as doc:
+            p = doc.new_page(width=195, height=110)
+            p.insert_font(fontname="B", fontbuffer=pdf.Font("tiro").buffer, set_simple=True)
+            symbol = pdf.Font("symb")
+            p.insert_font(fontname="Op", fontbuffer=symbol.buffer)
+            gid = symbol.has_glyph(ord("∑"))
+            self.assertGreater(gid, 0)
+            with_clip(
+                doc,
+                p,
+                (
+                    f"q 30 29 100 38 re W n BT /Op 15 Tf 1 0 0 1 70 44 Tm <{gid:04x}> Tj "
+                    "/B 9.5 Tf 1 0 0 1 42 50 Tm (x+y) Tj ET Q"
+                ).encode(),
+            )
+            (formula,) = find_placed_formulas(p)
+            self.assertIn("∑", formula.text)
+            self.assertAlmostEqual(formula.anchor.size, 9.5, places=2)
+            self.assertAlmostEqual(formula.anchor.origin[1], 60, places=2)
+
+    def test_dense_fraction_terms_do_not_move_the_enclosing_relation_baseline(self):
+        with pdf.open() as doc:
+            page = doc.new_page(width=210, height=110)
+            page.insert_font(fontname="B", fontbuffer=pdf.Font("tiro").buffer, set_simple=True)
+            with_clip(
+                doc, page,
+                rb"""q 30 31 115 42 re W n
+BT /B 6.5 Tf 1 0 0 1 68 54 Tm (a+b+c+d) Tj 1 0 0 1 68 43 Tm (p+q+r+s) Tj
+/B 10 Tf 1 0 0 1 35 48 Tm (z=) Tj ET
+66 51 31 0.45 re f Q""",
+            )
+            (formula,) = find_placed_formulas(page)
+            self.assertAlmostEqual(formula.anchor.size, 10, places=2)
+            self.assertAlmostEqual(formula.anchor.origin[1], 62, places=2)
+
     def test_intact_formula_cannot_be_claimed_by_a_different_referenced_sentence(self):
         with pdf.open() as marks, pdf.open() as left, pdf.open() as right:
             clipped_sample(marks)
