@@ -13,6 +13,73 @@ import replay_layout as replay
 
 
 class ReplayTests(unittest.TestCase):
+    def test_require_complete_math_fails_when_candidate_introduces_new_layout_warnings(self):
+        sides = {
+            k: {"warnings": {"mono": {1: ["已有提示"]}}, "empty_math_clauses": []}
+            for k in ("baseline", "candidate")
+        }
+        page = {
+            "source_page": 3,
+            "baseline": {"overlapping_prose": 1, "LR_overlapping_prose": 0},
+            "candidate": {"overlapping_prose": 1, "LR_overlapping_prose": 0},
+        }
+        report = {
+            "sides": sides,
+            "pages": [page],
+            "source_side_mismatch_pages": [],
+            "different_pages": [],
+            "unresolved_formula_pages": [],
+            "source_formula_groups": 2,
+        }
+
+        def code():
+            report["regressions"] = replay.strict_regressions(report)
+            return replay.exit_status(report, strict=True, identical=False)
+
+        self.assertEqual(code(), 0)
+        sides["candidate"]["warnings"]["mono"][1].append("分数线")
+        self.assertEqual(code(), 1)
+        self.assertEqual(report["regressions"]["new_layout_warnings"], [("mono", 1, "分数线")])
+        sides["candidate"]["warnings"]["mono"][1].pop()
+        page["candidate"]["LR_overlapping_prose"] = 1
+        self.assertEqual(code(), 1)
+        self.assertEqual(report["regressions"]["increased_prose_overlaps"], [("LR", 3)])
+        self.assertEqual(replay.exit_status(report, strict=False, identical=True), 0)
+        page["candidate"]["LR_overlapping_prose"] = 0
+        page["baseline"]["overlap_boxes"] = [[5, 10, 60, 19]]
+        page["candidate"]["overlap_boxes"] = [[7, 72, 61, 81]]
+        self.assertEqual(code(), 1)
+        self.assertEqual(report["regressions"]["increased_prose_overlaps"], [("mono", 3)])
+
+    @unittest.skipUnless(find_spec("pymupdf"), "PDF run-time required")
+    def test_lr_scattering_is_checked_when_source_and_mono_have_no_formula(self):
+        import pymupdf as pdf
+
+        with TemporaryDirectory() as tmp, pdf.open() as original:
+            path = Path(tmp)
+            p = original.new_page(width=230, height=100)
+            p.insert_text((15, 42), "A short paragraph without mathematical notation.")
+            sides = {}
+            for side in ("baseline", "candidate"):
+                directory = path / side
+                directory.mkdir()
+                sides[side] = {"files": {"mono": {"file": "mono.pdf"}, "LR": {"file": "dual.pdf"}}}
+                with pdf.open() as translated, pdf.open() as spread:
+                    t = translated.new_page(width=230, height=100)
+                    t.insert_text((14, 42), "这里是译文。", fontname="china-s", fontsize=10)
+                    translated.save(directory / "mono.pdf")
+                    if side == "candidate":
+                        t.insert_text((14, 69), "() = x y z", fontsize=11)
+                    lr = spread.new_page(width=460, height=100)
+                    lr.show_pdf_page(pdf.Rect(0, 0, 230, 100), translated, 0)
+                    lr.show_pdf_page(pdf.Rect(230, 0, 460, 100), original, 0)
+                    spread.save(directory / "dual.pdf")
+            (row,) = replay.compare(path, original, [1], sides, replay.ROOT)
+            self.assertEqual(row["source_groups"], 0)
+            self.assertFalse(row["candidate"]["formula_issues"])
+            self.assertFalse(row["baseline"]["LR_formula_issues"])
+            self.assertEqual(row["candidate"]["LR_formula_issues"], {"译侧公式字符离散": 1})
+
     def test_physical_pages_are_sorted_unique_and_checked_before_expansion(self):
         self.assertEqual(replay.page_numbers(" 5, 2-4, 2 ", 5), [2, 3, 4, 5])
         self.assertEqual(replay.page_numbers("all", 2), [1, 2])

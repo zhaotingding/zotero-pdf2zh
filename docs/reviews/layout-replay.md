@@ -28,9 +28,13 @@ python tools/replay_layout.py --pdf "control.pdf" --pages 2,6 --baseline 83250ee
 
 每次运行都会新建目录并打印 `report.json` 的位置。目录里有选定的原稿页，以及 `baseline/` 和 `candidate/` 下可直接打开的成品 PDF。请把它们和报告放在一起复核。
 
+审查数学修复时加 `--require-complete-math`。至少要测到一组源公式。未验证的公式、译侧残留空分句、相对基线新增的告警页码或类别，以及新增的同页正文叠印都会让严格回放返回 1。已有告警仍列在两侧的 `warnings` 中。单语没有坏例、源页没有识别出公式时，左右双语的译侧也会独立检查。
+
 - `input` 记录原文件名、完整 SHA-256、选中页序和选页 PDF 的 SHA-256。同一论文有多个译本时，依据指纹区分。
 - `sides` 记录基线和候选的 Git 对象、`server` 目录树、每份成品的 SHA-256、固定回调次数，以及各自后端返回的原文物理页码告警。`versions` 和 `fixture` 记录运行环境及回放脚本的指纹。
 - `pages[].layouts` 比较对应成品页的 144 dpi 渲染像素及原始提取文字。左右双语还核对原文侧的文字，比较时忽略空白。PDF 元数据可能因生成时间而不同，请按页比较渲染和文字。
 - `pages[].source_formulas` 列出源公式、坐标和边界告警。`formula_issues` 和 `overlapping_prose` 用同一候选检查器重读两边的单语成品，可核对整式缺失、边界不确定以及叠印。对原稿旋转或裁切坐标无法可靠对应的页，用 `geometry_skipped` 说明原因，仍比较成品的像素和文字。`different_pages` 汇总渲染或文字有差异的页码。
+
+- `pages[].candidate.line_clearance` 给出单语成品中可测的公式邻行位置、字形框净空与同一横坐标的可见墨迹净空，单位为 pt。负值表示纵向侵入。`min_ink_gap_pt` 是所测邻行的最小值，`null` 表示该页没有取得可比较的墨迹对。`regressions` 汇总新增的布局告警及叠印。
 
 先锁定输入和页码，再分别测已知坏例、原先正常的版式和未参与调整的样本。一次回放的结论限于记录的原稿、修订、参数与页码。

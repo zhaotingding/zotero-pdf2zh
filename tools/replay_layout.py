@@ -307,6 +307,12 @@ def compare(run, source, numbers, sides, candidate_checkout):
                 problems = list(_missing_formula_groups(src_ink, dst_ink)) if formulas else []
                 if hasattr(layout_audit, "_scattered_formula_issues"):
                     problems.extend(layout_audit._scattered_formula_issues(src_ink, dst_ink))
+                gaps = []
+                if hasattr(layout_audit, "_empty_clause_issues"):
+                    problems.extend(layout_audit._empty_clause_issues(src_ink, dst_ink))
+                    contacts=layout_audit.formula_clearance.measure(dst_ink,metrics=gaps)
+                    problems.extend(layout_audit.Issue(layout_audit.formula_clearance.KIND,c.area)
+                                    for c in contacts)
                 overlaps = list(_overlapping_prose(page))
                 row[side] = {
                     "formula_issues": dict(Counter(issue.kind for issue in problems)),
@@ -315,8 +321,10 @@ def compare(run, source, numbers, sides, candidate_checkout):
                     ],
                     "overlapping_prose": len(overlaps),
                     "overlap_boxes": [[round(v, 3) for v in i.box] for i in overlaps],
+                    "line_clearance": gaps,
+                    "min_ink_gap_pt": min((g["ink_gap_pt"] for g in gaps),default=None),
                 }
-                if (side, "LR") in outputs and (formulas or problems):
+                if (side, "LR") in outputs:
                     dual = outputs[side, "LR"]
                     slot = _page_slot(dual, i, src, "LR", True)
                     if slot is None:
@@ -325,12 +333,86 @@ def compare(run, source, numbers, sides, candidate_checkout):
                     # Read the translated Form and verify its ink in the final
                     # spread. The original half must never be a positive witness.
                     issues, _, _ = _run_page(dual, source, i, src_ink, slot, False, "en", "zh-CN")
-                    row[side]["LR_formula_issues"] = dict(Counter(
-                        issue.kind for issue in issues if issue.kind in
-                        {"行内公式整体", "行内公式边界", "独立排印公式", "正文混排公式", "译侧公式字符离散"}
-                    ))
+                    lr_overlaps = [v.box for v in issues if v.kind == "译侧正文叠印"]
+                    row[side]["LR_overlapping_prose"] = len(lr_overlaps)
+                    row[side]["LR_overlap_boxes"] = [[round(x, 3) for x in box] for box in lr_overlaps]
+                    row[side]["LR_formula_issues"] = dict(
+                        Counter(
+                            issue.kind
+                            for issue in issues
+                            if issue.kind
+                            in {
+                                "行内公式整体",
+                                "行内公式边界",
+                                "独立排印公式",
+                                "正文混排公式",
+                                "译侧公式字符离散",
+                                "公式位置待核对",
+                                "数学分句缺项",
+                                "公式与邻行重叠",
+                            }
+                        )
+                    )
             rows.append(row)
     return rows
+
+
+def strict_regressions(report):
+    """Compare warnings by layout, physical page and category, including unchanged-output defects."""
+
+    def warning_keys(side):
+        return {
+            (layout, int(page), kind)
+            for layout, pages in side["warnings"].items()
+            for page, kinds in pages.items()
+            for kind in kinds
+        }
+
+    sides = report["sides"]
+    warnings = sorted(warning_keys(sides["candidate"]) - warning_keys(sides["baseline"]))
+    overlaps = []
+    for row in report["pages"]:
+        if row.get("geometry_skipped"):
+            continue
+        for layout, key in (("mono", "overlapping_prose"), ("LR", "LR_overlapping_prose")):
+            box_key = "LR_overlap_boxes" if layout == "LR" else "overlap_boxes"
+            old = list(row["baseline"].get(box_key, ()))
+            added = row["candidate"].get(key, 0) > row["baseline"].get(key, 0)
+            for x0, y0, x1, y1 in row["candidate"].get(box_key, ()):
+                # 同页旧叠印消失且别处新出现时，单比较数量会把两处抵消。
+                match = next(
+                    (
+                        i
+                        for i, (a, b, c, d) in enumerate(old)
+                        if min(c, x1) - max(a, x0) >= 0.5 * min(x1 - x0, c - a)
+                        and abs((b + d - y0 - y1) / 2) <= max(1.0, 0.5 * max(d - b, y1 - y0))
+                    ),
+                    None,
+                )
+                if match is None:
+                    added = True
+                    break
+                old.pop(match)
+            if added:
+                overlaps.append((layout, row["source_page"]))
+    return {"new_layout_warnings": warnings, "increased_prose_overlaps": overlaps}
+
+
+def exit_status(report, *, strict, identical):
+    return int(
+        bool(
+            report["source_side_mismatch_pages"]
+            or identical
+            and report["different_pages"]
+            or strict
+            and (
+                report["unresolved_formula_pages"]
+                or not report["source_formula_groups"]
+                or report["sides"]["candidate"]["empty_math_clauses"]
+                or any(report["regressions"].values())
+            )
+        )
+    )
 
 
 def select_source(path, page_spec, output_root):
@@ -405,15 +487,16 @@ def replay(args):
     covered = sum(r.get("source_groups", 0) for r in report["pages"])
     report["unresolved_formula_pages"] = unresolved
     report["source_formula_groups"] = covered
+    report["regressions"]=strict_regressions(report)
     write_json(run / "report.json", report)
     print(f"Physical pages with pixel or text differences: {differences}")
     if source_mismatches:
         print(f"LR source-side text mismatches: {source_mismatches}")
     print(f"Source formula groups: {covered}; unresolved or unmeasured pages: {unresolved}")
     print(run / "report.json")
-    return int(bool(source_mismatches or (args.expect_identical and differences)
-                    or (args.require_complete_math and (unresolved or not covered
-                        or report["sides"]["candidate"]["empty_math_clauses"]))))
+    if any(report["regressions"].values()):
+        print(f"New layout warnings or overlaps: {report['regressions']}")
+    return exit_status(report,strict=args.require_complete_math,identical=args.expect_identical)
 
 
 def main():
@@ -439,7 +522,7 @@ def main():
     source.add_argument("--demo", action="store_true", help="Generate the included synthetic formula-tail case")
     parser.add_argument("--pages", default="all", help="1-based physical pages, e.g. 3,5-7, or all")
     parser.add_argument("--require-complete-math", action="store_true",
-                        help="Fail if no source formula is measured, or any candidate formula remains unverified")
+                        help="Require measured formulas, no unresolved formula issues, and no new layout warnings or overlaps")
     parser.add_argument("--baseline", required=True, help="Local baseline Git revision")
     parser.add_argument("--candidate", default="HEAD", help="Local candidate Git revision (default: HEAD)")
     parser.add_argument("--layout", choices=("mono", "lr"), default="mono", help="lr produces mono and side-by-side PDFs")
