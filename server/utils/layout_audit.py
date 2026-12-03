@@ -10,7 +10,10 @@ from itertools import pairwise
 import numpy as np
 import pymupdf as pdf
 from PIL import Image, ImageFilter
+from utils import formula_clearance
 from utils.compound_math import (
+    COMPOUND_RIGHT_PAD,
+    COMPOUND_VERTICAL_PAD,
     inline_blanks,
     is_math_face,
     is_math_text,
@@ -59,6 +62,7 @@ class Issue:
     detail: str = ""
     shifts: dict | None = None
     page_level: bool = False
+    swept: tuple = ()
 
 
 def _horizontal(draw):
@@ -120,6 +124,7 @@ class PageInk:
         self.bins = defaultdict(list)
         self.rows = defaultdict(list)
         self._compound = {}
+        self.inline_extents = []  # 恢复后公式的原稿字形框及译侧基线，剔除 Type 3 字体的留白。
         self._glyph_names = {}
         self._fonts = {}
         font_refs = defaultdict(set)
@@ -260,6 +265,11 @@ class PageInk:
                 y - fs * bounds[1],
             )
             self.boxes.append((inkbox, x, y, span["seqno"], span["font"]))
+            if glyphs:
+                measured = pdf.Rect(x, inkbox.y0 + COMPOUND_VERTICAL_PAD * fs,
+                                    inkbox.x1 - COMPOUND_RIGHT_PAD * fs, inkbox.y1 - COMPOUND_VERTICAL_PAD * fs)
+                if measured.height > 1.15 * span["size"]:
+                    self.inline_extents.append((measured, x, y, span["size"]))
             for c, (face, dx, dy, em) in zip(
                 chars[start : start + len(glyphs)], glyphs, strict=True
             ):
@@ -320,6 +330,10 @@ class PageInk:
         claimed = {g.key for f in groups for g in f.glyphs}
         return groups + [f for f in find_visual_formulas(self.page)
                          if not all(g.key in claimed for g in f.glyphs)]
+
+    @cached_property
+    def clearance(self):
+        return formula_clearance.measure(self)
 
     @cached_property
     def table_features(self):
@@ -1066,6 +1080,12 @@ def inspect_page(src, dst):
     issues.extend(_missing_formula_groups(src, dst))
     issues.extend(_scattered_formula_issues(src, dst))
     issues.extend(_overlapping_prose(dst.page))
+    for c in dst.clearance:
+        label = f"字形框净空 {c.box_gap:.2f} pt"
+        if c.ink_gap is not None:
+            label += f"，同一横坐标上的墨迹净空 {c.ink_gap:.2f} pt"
+        issues.append(Issue(formula_clearance.KIND, c.area, repairable=bool(c.moves),
+                            shifts=c.moves, swept=c.swept, detail=label))
     for box, destination, reason in misplaced_scripts(src, dst):
         issues.append(Issue("行内上下标位置", box, destination, repairable=False, detail=reason))
     for table in src.table_features[0]:
@@ -1076,7 +1096,7 @@ def inspect_page(src, dst):
                     "表头列对齐",
                     table.header,
                     repairable=offsets is not None,
-                    shifts=offsets,
+                    shifts={k: (dx, 0.) for k, dx in offsets.items()} if offsets else None,
                     detail="" if offsets else "无法确认各列的对应关系",
                 )
             )

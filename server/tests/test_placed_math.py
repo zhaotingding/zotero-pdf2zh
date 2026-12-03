@@ -49,6 +49,48 @@ q 68 54 59 24 re W n BT /B 8 Tf 1 0 0 1 88 66 Tm (J) Tj
 
 
 class PlacedMathTests(unittest.TestCase):
+    def test_tall_fraction_and_adjacent_prose_are_checked_on_the_saved_page(self):
+        from utils.formula_clearance import KIND
+        from utils.layout_repair import check_output
+
+        with TemporaryDirectory() as folder:
+            src = Path(folder, "source.pdf")
+            with pdf.open() as original:
+                clipped_sample(original)
+                original.save(src)
+            with compound_math.prepare_compound_math(str(src)) as (prepared, maps):
+                restored = Path(folder, "source-glyph.pdf")
+                shutil.copyfile(prepared, restored)
+                finalize_inline_fonts([str(restored)], maps)
+            for label, distance in (("crowded", 9.5), ("blocked", 9.5), ("clear", 29)):
+                with self.subTest(label=label), pdf.open(restored) as doc:
+                    p = doc[0]
+                    alias = next(f[4] for f in p.get_fonts() if f[3] == "CMMICompound")
+                    ref = doc.get_new_xref()
+                    doc.update_object(ref, "<<>>")
+                    doc.update_stream(ref, f"BT /{alias} 10 Tf 1 0 0 1 72 63 Tm <01> Tj ET".encode())
+                    p.set_contents(ref)
+                    p.insert_text((12, 57), "本行给出", fontname="china-s", fontsize=10)
+                    p.insert_text(
+                        (12, 57 + distance),
+                        "下一行正文文本用于检查公式分母的位置",
+                        fontname="china-s",
+                        fontsize=10,
+                    )
+                    if label == "blocked":
+                        p.draw_line((2, 66), (230, 66), width=0.5)
+                    path = Path(folder, label + ".pdf")
+                    doc.save(path)
+                _, initial = check_output(src, path, repair=False)
+                self.assertEqual(KIND in initial.get(1, []), label != "clear")
+                if label == "crowded":
+                    fixes, pending = check_output(src, path)
+                    self.assertGreater(fixes, 0)
+                    self.assertNotIn(KIND, pending.get(1, []))
+                    self.assertNotIn(KIND, check_output(src, path, repair=False)[1].get(1, []))
+                if label == "blocked":
+                    self.assertIn(KIND, check_output(src, path)[1][1])
+
     def test_visible_scattering_is_reported_even_without_a_source_clip(self):
         with pdf.open() as original, pdf.open() as translated:
             src, dst = original.new_page(), translated.new_page()
@@ -179,6 +221,30 @@ class PlacedMathTests(unittest.TestCase):
             ):
                 self.assertTrue(maps)
             self.assertEqual(len(calls), 2)
+
+    def test_nested_uneditable_formula_is_not_cleared_by_rendering_just_its_adjacent_prose(self):
+        from utils.formula_clearance import KIND
+        from utils.layout_repair import check_output
+
+        with TemporaryDirectory() as tmp, pdf.open() as original:
+            clipped_sample(original)
+            src = Path(tmp, "source.pdf")
+            original.save(src)
+            with compound_math.prepare_compound_math(str(src)) as (marked, maps):
+                vector = Path(tmp, "typeset.pdf")
+                shutil.copyfile(marked, vector)
+                finalize_inline_fonts([str(vector)], maps)
+            target = Path(tmp, "nested.pdf")
+            with pdf.open(vector) as source, pdf.open() as d:
+                page = d.new_page(width=240, height=120)
+                page.show_pdf_page(page.rect, source, 0)
+                page.insert_text(
+                    (12, 66), "下一行文字接触嵌套公式中的分母。", fontname="china-s", fontsize=10
+                )
+                d.save(target)
+            fixed, warnings = check_output(src, target)
+            self.assertEqual(fixed, 0)
+            self.assertIn(KIND, warnings[1])
 
 
 if __name__ == "__main__":

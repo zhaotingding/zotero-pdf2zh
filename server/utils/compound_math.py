@@ -60,6 +60,8 @@ _FUNCTIONS = {
 _LARGE = re.compile(r"(?:CMEX|MathExtension)", re.IGNORECASE)
 _SPECIAL = set("∑∏∫∬∮√˜ˆ¯ˉ")
 _N = NameObject
+COMPOUND_RIGHT_PAD = 160
+COMPOUND_VERTICAL_PAD = 220
 
 
 def is_math_face(name):
@@ -498,9 +500,9 @@ def _compound_font(writer, fonts, paints, rules, box, baseline, em, originals, t
     width = box.width * scale
     bounds = (
         -em * scale * 0.12,
-        (baseline - box.y1) * scale - 220,
-        width + 160,
-        (baseline - box.y0) * scale + 220,
+        (baseline - box.y1) * scale - COMPOUND_VERTICAL_PAD,
+        width + COMPOUND_RIGHT_PAD,
+        (baseline - box.y0) * scale + COMPOUND_VERTICAL_PAD,
     )
     coords = " ".join(f"{f:.6f}" for f in bounds)
     # Even-odd fill of two identical rectangles paints no ink. It makes the

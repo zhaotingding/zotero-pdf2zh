@@ -11,6 +11,7 @@ import pymupdf as pdf
 from PIL import Image, ImageFilter
 from pypdf.errors import PdfReadError
 from pypdf.generic import ArrayObject, ContentStream, DecodedStreamObject, FloatObject
+from utils import formula_clearance
 from utils.compound_math import _rules
 from utils.layout_audit import (
     RULE_KINDS,
@@ -132,7 +133,7 @@ def _patch(page, original, index, ink, issues):
                 and i + 1 < len(ops)
                 and ops[i + 1][1] == b"ET"
             ):
-                target = pdf.Point(origin.x + shifts[point], origin.y) * ~(
+                target = (origin + pdf.Point(shifts[point])) * ~(
                     matrix * page.transformation_matrix
                 )
                 operands = list(ops[tm_index][0])
@@ -285,8 +286,8 @@ def _same_surroundings(before, after, areas, shifts):
         return sorted(
             (
                 g.char,
-                round(g.x + moves.get((round(g.x, 2), round(g.y, 2)), 0), 1),
-                round(g.y, 1),
+                round(g.x + moves.get((round(g.x, 2), round(g.y, 2)), (0.,0.))[0], 1),
+                round(g.y + moves.get((round(g.x, 2), round(g.y, 2)), (0.,0.))[1], 1),
             )
             for g in ink.glyphs
             if "\u3400" <= g.char <= "\u9fff"
@@ -352,9 +353,13 @@ def _run_page(doc, original, index, src, slot, repair, source_lang, target_lang)
                     selected_cells.append(other)
         # Rasterise the real pre-edit page while its original contents are still active.
         _ = before.pixels
+        row_moves = {p: v for issue in selected if issue.swept for p,v in issue.shifts.items()}
+        expected = formula_clearance.positioned_text(work, row_moves, moved_only=True) if row_moves else None
         pending, removed, panels = _patch(work, original, index, before, selected)
         work = doc.reload_page(work)
         after = PageInk(work)
+        if expected and expected - formula_clearance.positioned_text(work, {}):
+            return issues, 0, issues
         remaining = inspect_page(src, after)
         if page_issue:
             # 双语页面可能在内层 Form 外有遮挡。待保存后以实际译侧的渲染为准。
@@ -385,6 +390,7 @@ def _run_page(doc, original, index, src, slot, repair, source_lang, target_lang)
         areas = (
             [v.box for v in selected]
             + [v.destination for v in selected if v.destination is not None]
+            + [area for v in selected for area in v.swept]
             + [r for r, _, _, _ in removed]
         )
         shifts = {
