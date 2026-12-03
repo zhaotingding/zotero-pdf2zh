@@ -743,13 +743,14 @@ def _rewrite(writer, page, visual, originals, *, structured=True):
     edits = {}
     # The publisher's complete placed expression takes precedence over a
     # recognisable subset (for example only the numerator or first function).
+    distinct_line_metrics = False
     for formula, group, strokes in _visual_groups(placed + flow, visual_paints, rules + polygons, edits):
         y, size = (formula.line_y, formula.line_size) if isinstance(formula, FlowNote) else (
             formula.anchor.origin[1], formula.anchor.size)
-        alias = _protect_group(writer, fonts, group, strokes, formula.box, y, size,
-                               originals, edits, formula.text)
-        if isinstance(formula, FlowFormula) and formula.row_break:
-            fonts[alias][_N("/PDF2zhFlowBreak")] = _numbers(formula.row_break)
+        _protect_group(writer, fonts, group, strokes, formula.box, y, size,
+                       originals, edits, formula.text)
+        if isinstance(formula, FlowFormula) and formula.starts_row:
+            distinct_line_metrics = True
     # 用有真实宽度的字形替代画在绝对坐标上的填空线。译文换行时整条线随段落移动。
     for i, (baseline, em) in inline_blanks(visual, [r.box for r in rules]).items():
         rule = rules[i]
@@ -829,6 +830,16 @@ def _rewrite(writer, page, visual, originals, *, structured=True):
             writer, fonts, group, [], formula.box, formula.anchor.origin[1],
             formula.anchor.size, originals, edits, formula.text
         )
+    if distinct_line_metrics:
+        # BabelDOC 0.7.1 对从前页复用的字体会把下降部记为零。空格等小字形
+        # 因而跨过行间隙，段内的两个物理行被归为同一行。字典按页独立，
+        # 轮廓、宽度、编码仍共用原资源，原段落与送译上下文完整保留。
+        for name in dict.fromkeys(a[0] for a, op in ops if op == b"Tf"):
+            if name not in fonts or fonts[name].get("/Subtype") == "/Type3":
+                continue
+            font = DictionaryObject(fonts[name])
+            font[_N("/PDF2zhPageFont")] = NumberObject(page.indirect_reference.idnum)
+            fonts[name] = writer._add_object(font)
     if edits:
         page[_N("/Contents")] = _stream(writer, apply_paint_edits(content, edits))
         resources[_N("/Font")] = fonts

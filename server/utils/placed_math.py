@@ -150,7 +150,7 @@ def find_placed_formulas(page):
 class FlowFormula(Formula):
     """One physical line of a complete, multi-font inline relation."""
 
-    row_break: tuple = ()
+    starts_row: bool = False
 
 
 @dataclass
@@ -202,6 +202,26 @@ def _raised_notes(line, visual):
         i = end
 
 
+def _continues_math(text, following):
+    # 参数列表里的逗号可以换行。顶层逗号划分分句，两侧表达式分别处理。
+    text, following = text.rstrip(), following.lstrip()
+    if not text or not following:
+        return False
+    opened = []
+    pairs = {")": "(", "]": "[", "}": "{"}
+    for char in text:
+        if char in "([{":
+            opened.append(char)
+        elif char in pairs and opened and opened[-1] == pairs[char]:
+            opened.pop()
+    if opened:
+        return text[-1] not in ".;:!?"
+    if text[-1] in ",.;:!?":
+        return False
+    return (unicodedata.category(text[-1]) == "Sm" or text[-1] in "+-*/^"
+            or unicodedata.category(following[0]) == "Sm" or following[0] in "+-*/^)]}")
+
+
 def find_flow_formulas(page, placed):
     """Recover a relation printed in ordinary running text, including a wrapped operand."""
     chars, visual = [], []
@@ -239,8 +259,9 @@ def find_flow_formulas(page, placed):
                 and abs(following.x - origin.x) < 2.5 * origin.size
             ):
                 tail, tail_places = _line_text(next_line)
-                text += " " + tail
-                places += [(), *tail_places]
+                if _continues_math(text, tail):
+                    text += " " + tail
+                    places += [(), *tail_places]
         ranges = list(math_ranges(text, connected=True))
         calls = {a for kind, a, _ in ranges if kind == "call"}
         for kind, a, b in ranges:
@@ -275,17 +296,7 @@ def find_flow_formulas(page, placed):
                 flow = FlowFormula(glyphs, anchor, box, "".join(g.char for g in glyphs), warning)
                 row = i + int(start > limit)
                 first = next((g for col in lines[row] for g in col if not g.char.isspace()), None)
-                if row and first and first.offset == glyphs[0].order:
-                    previous = lines[row - 1][0][0]
-                    gap = first.y - previous.y
-                    if (
-                        0.8 * previous.size < gap < 1.8 * previous.size
-                        and abs(previous.x - first.x) < 2.5 * previous.size
-                    ):
-                        top = previous.y + 0.20 * previous.size
-                        bottom = first.y - 0.75 * first.size
-                        if top < bottom:
-                            flow.row_break = (first.x, top, bottom)
+                flow.starts_row = bool(row and first and first.offset == glyphs[0].order)
                 found.append(flow)
                 claimed.update(g.key for g in glyphs)
             if bounded and b > limit:
