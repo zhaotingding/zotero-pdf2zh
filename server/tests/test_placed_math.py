@@ -49,6 +49,45 @@ q 68 54 59 24 re W n BT /B 8 Tf 1 0 0 1 88 66 Tm (J) Tj
 
 
 class PlacedMathTests(unittest.TestCase):
+    def test_local_roundtrip_failure_keeps_the_other_placed_equation(self):
+        with TemporaryDirectory() as tmp, pdf.open() as doc:
+            p = doc.new_page(width=250, height=125)
+            p.insert_font(fontname="B", fontbuffer=pdf.Font("tiro").buffer, set_simple=True)
+            for x, letter in ((18, "x"), (135, "y")):
+                with_clip(
+                    doc,
+                    p,
+                    (
+                        f"q {x} 55 50 23 re W n BT /B 10 Tf "
+                        f"1 0 0 1 {x + 15} 64 Tm <28> Tj 1 0 0 1 {x + 29} 64 Tm <29> Tj "
+                        f"1 0 0 1 {x + 7} 64 Tm ({letter}) Tj 1 0 0 1 {x + 20} 64 Tm (t) Tj ET Q"
+                    ).encode(),
+                )
+            self.assertEqual(len(find_placed_formulas(p)), 2)
+            src = Path(tmp, "source.pdf")
+            doc.save(src)
+            make = compound_math._compound_font
+
+            def displaced(writer, fonts, paints, rules, box, *args, **kwargs):
+                alias, width = make(writer, fonts, paints, rules, box, *args, **kwargs)
+                if box.x0 < 80:
+                    paint = fonts[alias]["/PDF2zhSourcePaint"]
+                    header, data = paint.get_data().split(b"\n", 1)
+                    paint.set_data(header + b"\nq 1 0 0 1 350 0 cm\n" + data + b"\nQ")
+                return alias, width
+
+            with (
+                patch.object(compound_math, "_compound_font", displaced),
+                compound_math.prepare_compound_math(str(src)) as (prepared, maps),
+            ):
+                self.assertEqual(len(maps), 1)
+                self.assertIn("0079002800740029", next(iter(maps.values()))[1].decode().lower())
+                final = Path(tmp, "recovered.pdf")
+                shutil.copyfile(prepared, final)
+                finalize_inline_fonts([str(final)], maps)
+                with pdf.open(final) as out:
+                    self.assertTrue(compound_math._same_ink(p, out[0]))
+
     def test_enclosing_clip_supersedes_only_its_contained_derivative(self):
         with pdf.open() as doc:
             page = doc.new_page(width=210, height=120)

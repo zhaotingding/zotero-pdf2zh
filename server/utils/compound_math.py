@@ -742,7 +742,7 @@ def _split_text_shows(ops, paints, formulas):
     return bool(pieces)
 
 
-def _rewrite(writer, page, visual, originals, *, structured=True):
+def _rewrite(writer, page, visual, originals, *, structured=True, exclude=(), regions=None):
     if "/Resources" not in page or "/Contents" not in page or visual.rotation:
         return False
     resources = DictionaryObject(page["/Resources"])
@@ -770,6 +770,11 @@ def _rewrite(writer, page, visual, originals, *, structured=True):
     # recognisable subset (for example only the numerator or first function).
     distinct_line_metrics = False
     for formula, group, strokes in _visual_groups(placed + flow, visual_paints, rules + polygons, edits):
+        bounds=tuple(formula.box)
+        if bounds in exclude:
+            continue
+        if regions is not None:
+            regions.add(bounds)
         y, size = (formula.line_y, formula.line_size) if isinstance(formula, FlowNote) else (
             formula.anchor.origin[1], formula.anchor.size)
         _protect_group(writer, fonts, group, strokes, formula.box, y, size,
@@ -947,41 +952,53 @@ def restore_dual_source(source, outputs, config):
             doc.saveIncr()
 
 
-def _same_ink(source, restored):
+def _same_ink(source, restored, regions=(), hits=None):
     # Compare the actual paint that each reader will display after extraction.
     # Subpixel font hinting may change, while displaced glyphs or rules may not.
     def gray(page):
-        return page.get_pixmap(
-            matrix=pdf.Matrix(2, 2), colorspace=pdf.csGRAY, annots=False
-        ).pil_image()
+        return page.get_pixmap(matrix=pdf.Matrix(2, 2), colorspace=pdf.csGRAY, annots=False).pil_image()
 
     left, right = gray(source), gray(restored)
     if left.size != right.size:
         return False
+    same = True
     for a, b in ((left, right), (right, left)):
-        displaced = (np.asarray(a) < 110) & (
-            np.asarray(b.filter(ImageFilter.MinFilter(3))) > 200
-        )
+        displaced = (np.asarray(a) < 110) & (np.asarray(b.filter(ImageFilter.MinFilter(3))) > 200)
         if displaced.sum() > 2:
-            return False
-    return True
+            if hits is None:
+                return False
+            same = False
+            for bounds in regions:
+                box = (pdf.Rect(bounds) + (-1, -1, 1, 1)) & source.rect
+                x, y, x1, y1 = (box * pdf.Matrix(2, 2)).irect
+                if displaced[y:y1, x:x1].any():
+                    hits.add(bounds)
+    return same
 
 
-def _write(source, path, doc, indexes, legacy=()):
+def _write(source, path, doc, indexes, legacy=(), exclude=None, regions=None):
     originals, changed = {}, []
     with (
         PdfReader(source) as reader,
         closing(PdfWriter(reader, incremental=True)) as writer,
     ):
         for i in indexes:
-            if _rewrite(writer, writer.pages[i], doc[i], originals, structured=i not in legacy):
+            if _rewrite(
+                writer,
+                writer.pages[i],
+                doc[i],
+                originals,
+                structured=i not in legacy,
+                exclude=exclude.get(i, ()) if exclude else (),
+                regions=regions.setdefault(i, set()) if regions is not None else None,
+            ):
                 changed.append(i)
         if changed:
             writer.write(path)
     return originals, changed
 
 
-def _unchanged_pages(doc, path, indexes):
+def _unchanged_pages(doc, path, indexes, regions=None, failed=None):
     accepted, seen = set(), set()
     with pdf.open(path) as check:
         for i in indexes:
@@ -989,9 +1006,39 @@ def _unchanged_pages(doc, path, indexes):
                 if kind == "Type3" and name == "CMMICompound" and ref not in seen:
                     restore_compound(check, ref)
                     seen.add(ref)
-            if _same_ink(doc[i], check[i]):
+            if _same_ink(
+                doc[i],
+                check[i],
+                regions.get(i, ()) if regions else (),
+                failed.setdefault(i, set()) if failed is not None else None,
+            ):
                 accepted.add(i)
     return accepted
+
+
+def _local_exclusions(source, probe, doc, i, regions, hits):
+    """Retest just the failing page. A neighbouring good object may share the damaged pixels."""
+
+    def valid(omit):
+        _, changed = _write(source, probe, doc, [i], exclude={i: omit})
+        return not changed or i in _unchanged_pages(doc, probe, [i])
+
+    omit = set(hits)
+    if not valid(omit):
+        omit = set(regions)
+        if not valid(omit):
+            return None
+    if len(omit) > 1:
+        # 成批放回可疑组；只有整批无法通过时才拆开复测。
+        pending = [sorted(omit)]
+        while pending:
+            block = pending.pop()
+            if valid(omit - set(block)):
+                omit.difference_update(block)
+            elif len(block) > 1:
+                mid = len(block) // 2
+                pending.extend((block[:mid], block[mid:]))
+    return omit
 
 
 @contextmanager
@@ -999,24 +1046,51 @@ def prepare_compound_math(source, skip_last=0):
     with TemporaryDirectory(prefix="pdf2zh-compound-") as temp:
         path = Path(temp) / Path(source).name
         with pdf.open(source) as doc:
+            regions, failed = {}, {}
             try:
                 maps, changed = _write(
-                    source, path, doc, range(max(0, len(doc) - skip_last))
+                    source, path, doc, range(max(0, len(doc) - skip_last)), regions=regions
                 )
             except PdfReadError as exc:
                 # 原流程可以用 MuPDF 打开部分无法用 pypdf 拆解的内容流。
                 print(f"复合公式预处理沿用原稿：{exc}")
                 maps, changed = {}, []
             if changed:
-                rejected = set(changed) - _unchanged_pages(doc, path, changed)
+                rejected = set(changed) - _unchanged_pages(doc, path, changed, regions, failed)
                 if rejected:
-                    # A failed new grouping must not discard previously verified
-                    # protection for independent formulas on the same page.
-                    maps, fallback = _write(source, path, doc, changed, legacy=rejected)
+                    exclude, legacy = {}, set()
+                    with TemporaryDirectory(dir=temp) as trial:
+                        for i in sorted(rejected):
+                            hits = failed.get(i) or regions[i]
+                            omit = (
+                                _local_exclusions(
+                                    source, Path(trial) / "page.pdf", doc, i, regions[i], hits
+                                )
+                                if hits
+                                else None
+                            )
+                            if omit is None or omit == regions[i]:
+                                legacy.add(i)
+                            else:
+                                exclude[i] = omit
+                    maps, fallback = _write(source, path, doc, changed, legacy=legacy, exclude=exclude)
                     retry = rejected.intersection(fallback)
                     lost = retry - _unchanged_pages(doc, path, sorted(retry)) if retry else set()
+                    if lost - legacy:
+                        legacy.update(lost)
+                        maps, fallback = _write(
+                            source, path, doc, changed, legacy=legacy, exclude=exclude
+                        )
+                        retry = lost.intersection(fallback)
+                        lost = retry - _unchanged_pages(doc, path, sorted(retry)) if retry else set()
                     if lost:
                         print("复合公式预处理沿用原稿的页码：", sorted(i + 1 for i in lost))
-                        maps, _ = _write(source, path, doc, [i for i in fallback if i not in lost],
-                                         legacy=rejected)
+                        maps, _ = _write(
+                            source,
+                            path,
+                            doc,
+                            [i for i in fallback if i not in lost],
+                            legacy=legacy,
+                            exclude=exclude,
+                        )
         yield (str(path), maps) if maps else (source, {})
