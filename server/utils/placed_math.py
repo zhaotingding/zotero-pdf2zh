@@ -218,11 +218,15 @@ def _continues_math(text, following):
         return text[-1] not in ".;:!?"
     if text[-1] in ",.;:!?":
         return False
-    return (unicodedata.category(text[-1]) == "Sm" or text[-1] in "+-*/^"
-            or unicodedata.category(following[0]) == "Sm" or following[0] in "+-*/^)]}")
+    return (
+        unicodedata.category(text[-1]) == "Sm"
+        or text[-1] in "+-*/^"
+        or unicodedata.category(following[0]) == "Sm"
+        or following[0] in "+-*/^)]}"
+    )
 
 
-def find_flow_formulas(page, placed):
+def find_flow_formulas(page, placed, *, audit_math_face=None):
     """Recover a relation printed in ordinary running text, including a wrapped operand."""
     chars, visual = [], []
     prose_faces = set()
@@ -239,7 +243,7 @@ def find_flow_formulas(page, placed):
             run.append(ch)
         if re.search(r"\b[^\W\d_]{3,}\s+[^\W\d_]{2,}\b", "".join(run)):
             prose_faces.add(face)
-    if not prose_faces:
+    if not prose_faces and audit_math_face is None:
         return []
     lines = list(script_lines(chars))
     claimed = {g.key for f in placed for g in f.glyphs}
@@ -265,18 +269,25 @@ def find_flow_formulas(page, placed):
         ranges = list(math_ranges(text, connected=True))
         calls = {a for kind, a, _ in ranges if kind == "call"}
         for kind, a, b in ranges:
-            if kind == "call" or a >= limit or sum(a <= c < b for c in calls) < 2:
+            if kind == "call" or a >= limit:
                 continue
-            if not any(
-                c in MATH_RELATIONS or "ARROW" in unicodedata.name(c, "") for c in text[a:b]
-            ):
+            if not any(c in MATH_RELATIONS or "ARROW" in unicodedata.name(c, "") for c in text[a:b]):
                 continue
             bounded = _prose_boundary(text[:a], left=True) and _prose_boundary(text[b:])
             warning = "" if bounded else "混排关系式与相邻内容之间没有可验证的边界"
             groups = [g for group in places[a:b] for g in group if not g.char.isspace()]
-            if not any(g.font in prose_faces for g in groups) or not any(
-                len(group) > 1 for group in places[a:b]
-            ):
+            count_calls = sum(a <= c < b for c in calls)
+            scripted = any(len(group) > 1 for group in places[a:b])
+            mixed = count_calls >= 2 and scripted and any(g.font in prose_faces for g in groups)
+            # 单调用带脚标的关系式和独立 TeX 数学字体也加入只读核对集。
+            # 只有原有强证据的混排组才参与改写，单个边界含糊的前缀不能销账。
+            audit = (
+                audit_math_face is not None
+                and bounded
+                and groups
+                and ((scripted and count_calls >= 1) or all(audit_math_face(g.font) for g in groups))
+            )
+            if not (mixed or audit):
                 continue
             if any(visual[g.offset].key in claimed for g in groups):
                 continue

@@ -326,10 +326,15 @@ class PageInk:
     @cached_property
     def source_formulas(self):
         placed = find_placed_formulas(self.page)
-        groups = placed + [f for f in find_flow_formulas(self.page, placed) if not isinstance(f, FlowNote)]
+        groups = placed + [
+            f
+            for f in find_flow_formulas(self.page, placed, audit_math_face=is_math_face)
+            if not isinstance(f, FlowNote)
+        ]
         claimed = {g.key for f in groups for g in f.glyphs}
-        return groups + [f for f in find_visual_formulas(self.page)
-                         if not all(g.key in claimed for g in f.glyphs)]
+        return groups + [
+            f for f in find_visual_formulas(self.page) if not all(g.key in claimed for g in f.glyphs)
+        ]
 
     @cached_property
     def clearance(self):
@@ -338,6 +343,68 @@ class PageInk:
     @cached_property
     def table_features(self):
         return table_features(self)
+
+    @cached_property
+    def prose_lines(self):
+        lines = []
+        for block in self.page.get_text("dict", flags=pdf.TEXTFLAGS_DICT & ~pdf.TEXT_PRESERVE_IMAGES)[
+            "blocks"
+        ]:
+            for line in block.get("lines", ()):
+                if line["dir"] != (1.0, 0.0):
+                    continue
+                text = "".join(
+                    s["text"] if not s["font"].startswith("Type3") else "◇"
+                    for s in line["spans"]
+                    if s.get("alpha", 255)
+                )
+                if sum(c.isalpha() for c in text) >= 3:
+                    lines.append((pdf.Rect(line["bbox"]), text))
+        return lines
+
+    @cached_property
+    def gutter(self):
+        # 只有左右各有多行正文且在相同高度同时出现，才认定存在双栏。
+        width = self.page.rect.width
+        lines = [b for b, _ in self.prose_lines if 0.13 * width < b.width < 0.57 * width]
+        if len(lines) < 4:
+            return None
+        best = None
+        edges = sorted(
+            {round(v, 1) for b in lines for v in (b.x0, b.x1) if 0.2 * width < v < 0.8 * width}
+        )
+        for start, end in pairwise(edges):
+            if end - start < 2:
+                continue
+            x = (start + end) / 2
+            left = [b for b in lines if b.x1 < x - 1]
+            right = [b for b in lines if b.x0 > x + 1]
+            if min(len(left), len(right)) < 2:
+                continue
+            close = lambda a, b: abs(a.y0 - b.y0) < max(12.0, 1.5 * max(a.height, b.height))
+            # 避免把不同高度的两段缩进正文当成左右栏。
+            pairs = min(
+                sum(any(close(a, b) for b in right) for a in left),
+                sum(any(close(a, b) for a in left) for b in right),
+            )
+            straddling = len(lines) - len(left) - len(right)
+            score = (pairs - 2 * straddling, -abs(x - width / 2))
+            if pairs >= 2 and score[0] > 0 and (best is None or score > best[0]):
+                best = score, (max(b.x1 for b in left) + min(b.x0 for b in right)) / 2
+        return best[1] if best else None
+
+    @cached_property
+    def reference_lines(self):
+        labels = defaultdict(list)
+        for box, text in self.prose_lines:
+            for tag in set(re.findall(r"\[\s*\d+(?:\s*[-,–]\s*\d+)*\s*\]|\b[A-Z][A-Z\d-]{2,}\b", text)):
+                labels["".join(tag.split())].append(box)
+        return {tag: boxes[0] for tag,boxes in labels.items() if len(boxes)==1}
+
+    def nearby_references(self, area, baseline):
+        return {tag for tag,line in self.reference_lines.items()
+                if line.y0-1 <= baseline <= line.y1+1
+                and min(line.x1,area.x1)-max(line.x0,area.x0)>=-max(18,1.5*line.height)}
 
     @cached_property
     def words(self):
@@ -932,7 +999,9 @@ def _missing_formula_groups(src, dst):
             yield Issue("行内公式边界", formula.box, repairable=False, detail=formula.boundary_warning)
             continue
         ax, ay = formula.anchor.origin
+        local_refs=src.nearby_references(formula.box,ay) & dst.reference_lines.keys()
         matched = None
+        misplaced = False
         for anchor in sorted(targets[formula.anchor.char], key=lambda g: abs(g.y - ay)):
             if anchor in used:
                 continue
@@ -963,6 +1032,24 @@ def _missing_formula_groups(src, dst):
                     src, dst, formula, anchor.x, anchor.y, scale
                 ):
                     continue
+                # 句内可以换行和调整语序。跨过确有证据的栏沟或移动很远时，
+                # 即使轮廓完整也不能用另一段中的公式销账。
+                moved_far = abs(anchor.y-ay) > max(120., 0.22*src.page.rect.height)
+                gap, target_gap = src.gutter, dst.gutter
+                other_column = gap is not None and target_gap is not None and (
+                    formula.box.x1 <= gap and anchor.x + (formula.box.x0-ax)*scale > target_gap
+                    or formula.box.x0 >= gap and anchor.x + (formula.box.x1-ax)*scale < target_gap
+                )
+                target_box=pdf.Rect(anchor.x+(formula.box.x0-ax)*scale, anchor.y+(formula.box.y0-ay)*scale,
+                                    anchor.x+(formula.box.x1-ax)*scale, anchor.y+(formula.box.y1-ay)*scale)
+                foreign=False
+                if local_refs:
+                    target_refs=dst.nearby_references(target_box,anchor.y) & src.reference_lines.keys()
+                    foreign=bool(target_refs and target_refs.isdisjoint(local_refs)
+                                 and all(abs(dst.reference_lines[r].y0-anchor.y)>2*anchor.size for r in local_refs))
+                if moved_far or other_column or foreign:
+                    misplaced = True
+                    continue
                 matched = selected
                 break
         if matched is not None:
@@ -976,10 +1063,10 @@ def _missing_formula_groups(src, dst):
             # A small terminal glyph can disappear within the whole-box pixel
             # tolerance. The fallback must also witness the ink in each glyph box.
             yield Issue(
-                ("独立排印公式" if isinstance(formula, PlacedFormula) else
+                ("公式位置待核对" if misplaced else "独立排印公式" if isinstance(formula, PlacedFormula) else
                  "正文混排公式" if isinstance(formula, FlowFormula) else "行内公式整体"),
                 formula.box, repairable=False,
-                detail="缺少能同时对应全部符号、括号和脚标的译侧公式",
+                detail="完整字形的位置与原栏位、段落距离或唯一引文标记不符" if misplaced else "缺少能同时对应全部符号、括号和脚标的译侧公式",
             )
 
 
@@ -1021,8 +1108,10 @@ def _overlapping_prose(page):
 
 
 _SCATTERED = re.compile(
-    r"\(\s*\)[()\s=≈±+−*/|∼→←⋅×∝,\-]*\(\s*\)[()\s=≈±+−*/|∼→←⋅×∝,\-]*"
-    r"[A-Za-zα-ωΑ-Ω](?:\s+[A-Za-zα-ωΑ-Ω]\b){2,}"
+    r"(?:\(\s*\)[()\s=≈±+−*/|∼→←⋅×∝,\-]*\(\s*\)[()\s=≈±+−*/|∼→←⋅×∝,\-]*"
+    r"[A-Za-zα-ωΑ-Ω](?:\s+[A-Za-zα-ωΑ-Ω]\b){2,}|"
+    r"(?:\(\s*\)|\[\s*\])\s*[=≈≤≥±+−*/∼→←×∝-]\s*"
+    r"[A-Za-zα-ωΑ-Ω](?:\s+[A-Za-zα-ωΑ-Ω]\b)+)"
 )
 
 
@@ -1031,7 +1120,7 @@ def _scattered_runs(ink):
     # an intact fraction look like empty parentheses followed by loose operands.
     matches = {}
     for lead in ink.glyphs:
-        if lead.char != "(" or lead.size <= 0:
+        if lead.char not in ("(", "[") or lead.size <= 0:
             continue
         band = pdf.Rect(lead.x - 0.05 * lead.size, lead.y - 0.25 * lead.size,
                         lead.x + 36 * lead.size, lead.y + 0.25 * lead.size)
@@ -1072,13 +1161,36 @@ def _scattered_formula_issues(src, dst):
             original[signature] -= 1
             continue
         yield Issue("译侧公式字符离散", box, repairable=False,
-                    detail="成品同一行出现连续空括号和游离变量，在原文中无法对应这一处排列")
+                    detail="成品同一行出现空括号和游离变量，在原文中无法对应这一处排列")
+
+
+def _empty_clause_issues(src,dst):
+    if not src.source_formulas:
+        return
+    # 占位符合槽后常在公式附近留下一对分句标点。从实际 PDF 回读，
+    # 对原文已有的合法标点组合按次数抵扣。
+    separators=re.compile(r"[,;]\s*[,;]")
+    normalize=str.maketrans({"，":",","；":";","\x01":" ","\ufffd":" "})
+    literal=Counter("".join(m[0].split()) for _,text in src.prose_lines
+                    for m in separators.finditer(text.translate(normalize)))
+    for box,text in dst.prose_lines:
+        for m in separators.finditer(text.translate(normalize)):
+            mark="".join(m[0].split())
+            if literal[mark]:
+                literal[mark]-=1
+                continue
+            if any(abs(f.anchor.origin[1]-box.y0)<max(64,0.14*src.page.rect.height)
+                   and f.box.x1 >= box.x0-12 and f.box.x0 <= box.x1+12
+                   for f in src.source_formulas):
+                yield Issue("数学分句缺项",box,repairable=False,detail="译文数学上下文的两个分句标点之间没有内容")
+                break
 
 
 def inspect_page(src, dst):
     issues = list(_split_words(src, dst))
     issues.extend(_missing_formula_groups(src, dst))
     issues.extend(_scattered_formula_issues(src, dst))
+    issues.extend(_empty_clause_issues(src,dst))
     issues.extend(_overlapping_prose(dst.page))
     for c in dst.clearance:
         label = f"字形框净空 {c.box_gap:.2f} pt"

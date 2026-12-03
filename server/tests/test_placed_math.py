@@ -49,6 +49,84 @@ q 68 54 59 24 re W n BT /B 8 Tf 1 0 0 1 88 66 Tm (J) Tj
 
 
 class PlacedMathTests(unittest.TestCase):
+    def test_intact_formula_cannot_be_claimed_by_a_different_referenced_sentence(self):
+        with pdf.open() as marks, pdf.open() as left, pdf.open() as right:
+            clipped_sample(marks)
+
+            def draw(doc, offset):
+                p = doc.new_page(width=260, height=210)
+                p.insert_text((16, 57), "Section [11] defines", fontsize=9)
+                p.insert_text((16, 112), "Section [22] compares", fontsize=9)
+                p.show_pdf_page(
+                    pdf.Rect(104, 42 + offset, 163, 66 + offset),
+                    marks,
+                    0,
+                    clip=pdf.Rect(68, 42, 127, 66),
+                )
+                return PageInk(p)
+
+            src = draw(left, 0)
+            self.assertTrue(src.source_formulas)
+            self.assertIn(
+                "公式位置待核对", [v.kind for v in _missing_formula_groups(src, draw(right, 55))]
+            )
+
+    def test_intact_formula_in_another_column_or_distant_sentence_is_flagged(self):
+        with pdf.open() as marks, pdf.open() as srcdoc:
+            clipped_sample(marks)
+
+            def build(doc, dx, dy):
+                page = doc.new_page(width=520, height=330)
+                page.show_pdf_page(pdf.Rect(dx, dy, 240 + dx, 120 + dy), marks, 0)
+                for left in (12, 275):
+                    for y in (135, 150, 165):
+                        page.insert_text((left, y), "A full line of text in this column.", fontsize=10)
+                return PageInk(page)
+
+            source = build(srcdoc, 0, 0)
+            self.assertEqual(len(source.source_formulas), 1)
+            for x, y, expected in [(20, 16, False), (265, 0, True), (10, 185, True)]:
+                with self.subTest(x=x, y=y), pdf.open() as dst:
+                    target = build(dst, x, y)
+                    issues = list(_missing_formula_groups(source, target))
+                    self.assertEqual("公式位置待核对" in [v.kind for v in issues], expected, issues)
+
+    def test_single_call_single_empty_pair_and_lost_clause_are_checked_in_production(self):
+        from utils.layout_audit import inspect_page
+
+        with pdf.open() as srcdoc, pdf.open() as dst:
+            page = srcdoc.new_page(width=310, height=130)
+            font = pdf.Font("tiro")
+            page.insert_font(fontname="Body", fontbuffer=font.buffer, set_simple=True)
+            x = 12
+            for s, script in [
+                ("We define L", False),
+                ("i", True),
+                (" = f(x", False),
+                ("i", True),
+                (", y", False),
+                ("i", True),
+                (") + z", False),
+                ("i", True),
+                (" in this example.", False),
+            ]:
+                em = 7 if script else 10
+                page.insert_text((x, 51.6 if script else 50), s, fontname="Body", fontsize=em)
+                x += font.text_length(s, fontsize=em)
+            source = PageInk(page)
+            self.assertTrue(
+                any("f(" in f.text and f.text.endswith("zi") for f in source.source_formulas)
+            )
+            output = dst.new_page(width=310, height=130)
+            output.insert_text(
+                (12, 50), "第一句给出定义，；公式已错位。", fontname="china-s", fontsize=9
+            )
+            output.insert_text((12, 68), "() = x y z.    [] = a b.", fontsize=10)
+            issues = [v.kind for v in inspect_page(source, PageInk(output))]
+            self.assertIn("正文混排公式", issues)
+            self.assertIn("数学分句缺项", issues)
+            self.assertEqual(issues.count("译侧公式字符离散"), 2)
+
     def test_tall_fraction_and_adjacent_prose_are_checked_on_the_saved_page(self):
         from utils.formula_clearance import KIND
         from utils.layout_repair import check_output
